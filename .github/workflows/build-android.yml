@@ -71,7 +71,14 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
-
+          
+      - name: Generate Android launcher icons from assets/icon.png
+        run: |
+          if [ -f "assets/icon.png" ]; then
+            npm install --no-save --legacy-peer-deps @capacitor/assets
+            npx capacitor-assets generate --android --iconBackgroundColor '#0A0A0C' --splashBackgroundColor '#0A0A0C'
+          fi
+          
       - name: Copy native monochrome widget Kotlin & XML files
         run: |
           mkdir -p android/app/src/main/java/com/lockin27/app
