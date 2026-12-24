@@ -12,6 +12,28 @@ import {
   extractWidgetToken,
   formatWidgetHoursMinutes,
 } from './widgetSummary';
+import {
+  ANDROID_HOME_WIDGET_LABEL,
+  WIDGET_TOKEN_SYNCED_USER_KEY,
+  clearSyncedWidgetTokenUserId,
+  ensureNativeWidgetTokenProvisioned,
+  getSyncedWidgetTokenUserId,
+  type LockInWidgetConfig,
+  type StorageLike,
+} from './widgetBridge';
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k)! : null),
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+}
 
 test('extractWidgetToken supports Authorization Bearer and query token while rejecting short/missing tokens', () => {
   assert.equal(
@@ -101,4 +123,143 @@ test('sha256Hex produces deterministic 64-character lowercase hex digest', async
   const h2 = await sha256Hex('lockin27-test-token');
   assert.equal(h1, h2);
   assert.match(h1, /^[0-9a-f]{64}$/);
+});
+
+test('ensureNativeWidgetTokenProvisioned skips on normal web browsers without touching storage', async () => {
+  const storage = createMemoryStorage();
+  let createCalls = 0;
+  let saveCalls = 0;
+
+  const res = await ensureNativeWidgetTokenProvisioned({
+    userId: 'user-1',
+    isNative: false,
+    isOnline: true,
+    apiBaseUrl: 'https://lockin27.vercel.app',
+    storage,
+    createToken: async () => {
+      createCalls += 1;
+      return { rawToken: 'li27_should_not_be_created' };
+    },
+    saveConfig: async () => {
+      saveCalls += 1;
+      return true;
+    },
+  });
+
+  assert.equal(res.status, 'skipped_web');
+  assert.equal(createCalls, 0);
+  assert.equal(saveCalls, 0);
+  assert.equal(storage.getItem(WIDGET_TOKEN_SYNCED_USER_KEY), null);
+});
+
+test('ensureNativeWidgetTokenProvisioned auto-provisions once per account, prevents duplicates, and re-provisions on account switch or sign-out', async () => {
+  const storage = createMemoryStorage();
+  const createdLabels: string[] = [];
+  const savedConfigs: LockInWidgetConfig[] = [];
+  let tokenCounter = 0;
+
+  const createToken = async (_userId: string, label: string) => {
+    tokenCounter += 1;
+    createdLabels.push(label);
+    return { rawToken: `li27_secret_token_${tokenCounter}` };
+  };
+
+  const saveConfig = async (cfg: LockInWidgetConfig) => {
+    savedConfigs.push(cfg);
+    return true;
+  };
+
+  // First login on Android APK
+  const first = await ensureNativeWidgetTokenProvisioned({
+    userId: 'user-alpha',
+    isNative: true,
+    isOnline: true,
+    apiBaseUrl: 'https://lockin27.vercel.app/',
+    storage,
+    createToken,
+    saveConfig,
+  });
+  assert.equal(first.status, 'provisioned');
+  assert.deepEqual(createdLabels, [ANDROID_HOME_WIDGET_LABEL]);
+  assert.deepEqual(savedConfigs, [
+    { apiBaseUrl: 'https://lockin27.vercel.app', token: 'li27_secret_token_1' },
+  ]);
+  assert.equal(getSyncedWidgetTokenUserId(storage), 'user-alpha');
+
+  // Subsequent app launch for same user — must NOT create duplicate token
+  const second = await ensureNativeWidgetTokenProvisioned({
+    userId: 'user-alpha',
+    isNative: true,
+    isOnline: true,
+    apiBaseUrl: 'https://lockin27.vercel.app',
+    storage,
+    createToken,
+    saveConfig,
+  });
+  assert.equal(second.status, 'already_synced');
+  assert.equal(tokenCounter, 1);
+
+  // Signing into a different account — must provision a fresh token automatically
+  const switched = await ensureNativeWidgetTokenProvisioned({
+    userId: 'user-beta',
+    isNative: true,
+    isOnline: true,
+    apiBaseUrl: 'https://lockin27.vercel.app',
+    storage,
+    createToken,
+    saveConfig,
+  });
+  assert.equal(switched.status, 'provisioned');
+  assert.equal(tokenCounter, 2);
+  assert.equal(getSyncedWidgetTokenUserId(storage), 'user-beta');
+
+  // Sign out clears synced user key so re-login provisions cleanly
+  clearSyncedWidgetTokenUserId(storage);
+  assert.equal(getSyncedWidgetTokenUserId(storage), null);
+});
+
+test('ensureNativeWidgetTokenProvisioned fails silently when offline or when Supabase fails so next online launch retries', async () => {
+  const storage = createMemoryStorage();
+  let createCalls = 0;
+
+  const offlineRes = await ensureNativeWidgetTokenProvisioned({
+    userId: 'user-offline',
+    isNative: true,
+    isOnline: false,
+    apiBaseUrl: 'https://lockin27.vercel.app',
+    storage,
+    createToken: async () => {
+      createCalls += 1;
+      return { rawToken: 'li27_unused' };
+    },
+    saveConfig: async () => true,
+  });
+  assert.equal(offlineRes.status, 'offline');
+  assert.equal(createCalls, 0);
+  assert.equal(getSyncedWidgetTokenUserId(storage), null);
+
+  const errorRes = await ensureNativeWidgetTokenProvisioned({
+    userId: 'user-offline',
+    isNative: true,
+    isOnline: true,
+    apiBaseUrl: 'https://lockin27.vercel.app',
+    storage,
+    createToken: async () => ({ error: 'Network timeout' }),
+    saveConfig: async () => true,
+  });
+  assert.equal(errorRes.status, 'failed');
+  assert.equal(getSyncedWidgetTokenUserId(storage), null);
+
+  // Next online launch succeeds cleanly
+  const retryRes = await ensureNativeWidgetTokenProvisioned({
+    userId: 'user-offline',
+    isNative: true,
+    isOnline: true,
+    apiBaseUrl: 'https://lockin27.vercel.app',
+    storage,
+    createToken: async () => ({ rawToken: 'li27_retry_success_token' }),
+    saveConfig: async () => true,
+  });
+  assert.equal(retryRes.status, 'provisioned');
+  assert.equal(getSyncedWidgetTokenUserId(storage), 'user-offline');
 });

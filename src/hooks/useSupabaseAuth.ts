@@ -6,9 +6,16 @@ import {
   isSupabaseConfigured,
   listUserWidgetTokens,
   revokeUserWidgetToken,
-  type WidgetTokenSummary,
 } from '../lib/supabase';
-import { clearNativeWidgetConfig, syncNativeWidgetConfig } from '../lib/widgetBridge';
+import {
+  ANDROID_HOME_WIDGET_LABEL,
+  clearNativeWidgetConfig,
+  clearSyncedWidgetTokenUserId,
+  ensureNativeWidgetTokenProvisioned,
+  getSyncedWidgetTokenUserId,
+  isNativeCapacitorPlatform,
+  widgetBridge,
+} from '../lib/widgetBridge';
 
 export interface SupabaseUserInfo {
   id: string;
@@ -20,7 +27,9 @@ export interface UseSupabaseAuthResult {
   loading: boolean;
   user: SupabaseUserInfo | null;
   isAdmin: boolean;
-  widgetTokens: WidgetTokenSummary[];
+  isNativeWidgetHost: boolean;
+  widgetConnected: boolean;
+  widgetSyncing: boolean;
   signIn: (email: string, password: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   signUp: (
     email: string,
@@ -30,45 +39,82 @@ export interface UseSupabaseAuthResult {
   >;
   resetPassword: (email: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   signOut: () => Promise<void>;
-  refreshWidgetTokens: () => Promise<void>;
-  generateWidgetToken: (
-    label: string,
-  ) => Promise<{ rawToken: string; summary: WidgetTokenSummary } | { error: string }>;
-  revokeWidgetToken: (tokenId: string) => Promise<boolean>;
+  refreshAndroidWidget: () => Promise<boolean>;
+  resetAndroidWidgetToken: () => Promise<boolean>;
 }
 
 export function useSupabaseAuth(
   onUserSignedIn?: (userId: string) => Promise<void> | void,
 ): UseSupabaseAuthResult {
   const configured = isSupabaseConfigured();
+  const isNativeWidgetHost = isNativeCapacitorPlatform();
   const [loading, setLoading] = useState<boolean>(configured);
   const [user, setUser] = useState<SupabaseUserInfo | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [widgetTokens, setWidgetTokens] = useState<WidgetTokenSummary[]>([]);
+  const [widgetConnected, setWidgetConnected] = useState(false);
+  const [widgetSyncing, setWidgetSyncing] = useState(false);
 
   const syncedUserIdRef = useRef<string | null>(null);
+  const provisioningUserIdRef = useRef<string | null>(null);
   const onSignedInRef = useRef(onUserSignedIn);
   onSignedInRef.current = onUserSignedIn;
 
-  const hydrateUserMeta = useCallback(async (u: SupabaseUserInfo | null) => {
-    if (!u) {
-      setIsAdmin(false);
-      setWidgetTokens([]);
-      syncedUserIdRef.current = null;
-      return;
-    }
-    const [adminFlag, tokens] = await Promise.all([
-      checkIsAppAdmin(u.id),
-      listUserWidgetTokens(u.id),
-    ]);
-    setIsAdmin(adminFlag);
-    setWidgetTokens(tokens);
+  const provisionNativeWidgetSilently = useCallback(
+    async (userId: string): Promise<boolean> => {
+      if (!isNativeWidgetHost || !userId) return false;
+      if (getSyncedWidgetTokenUserId() === userId) {
+        setWidgetConnected(true);
+        return true;
+      }
+      if (provisioningUserIdRef.current === userId) {
+        return false;
+      }
 
-    if (syncedUserIdRef.current !== u.id) {
-      syncedUserIdRef.current = u.id;
-      await onSignedInRef.current?.(u.id);
-    }
-  }, []);
+      provisioningUserIdRef.current = userId;
+      setWidgetSyncing(true);
+      try {
+        const result = await ensureNativeWidgetTokenProvisioned({
+          userId,
+          createToken: createUserWidgetToken,
+        });
+        const connected =
+          result.status === 'provisioned' || result.status === 'already_synced';
+        setWidgetConnected(connected);
+        return connected;
+      } finally {
+        if (provisioningUserIdRef.current === userId) {
+          provisioningUserIdRef.current = null;
+        }
+        setWidgetSyncing(false);
+      }
+    },
+    [isNativeWidgetHost],
+  );
+
+  const hydrateUserMeta = useCallback(
+    async (u: SupabaseUserInfo | null) => {
+      if (!u) {
+        setIsAdmin(false);
+        setWidgetConnected(false);
+        syncedUserIdRef.current = null;
+        provisioningUserIdRef.current = null;
+        return;
+      }
+
+      const adminFlag = await checkIsAppAdmin(u.id);
+      setIsAdmin(adminFlag);
+
+      if (syncedUserIdRef.current !== u.id) {
+        syncedUserIdRef.current = u.id;
+        await onSignedInRef.current?.(u.id);
+      }
+
+      if (isNativeWidgetHost) {
+        void provisionNativeWidgetSilently(u.id);
+      }
+    },
+    [isNativeWidgetHost, provisionNativeWidgetSilently],
+  );
 
   useEffect(() => {
     const client = getSupabaseClient();
@@ -105,6 +151,18 @@ export function useSupabaseAuth(
       listener.subscription.unsubscribe();
     };
   }, [hydrateUserMeta]);
+
+  // If the Android APK launched offline during login, silently retry when network returns.
+  useEffect(() => {
+    if (!isNativeWidgetHost || !user || widgetConnected) return;
+    const handleOnline = () => {
+      void provisionNativeWidgetSilently(user.id);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isNativeWidgetHost, user, widgetConnected, provisionNativeWidgetSilently]);
 
   const signIn = useCallback(
     async (
@@ -163,63 +221,60 @@ export function useSupabaseAuth(
     if (client) {
       await client.auth.signOut();
     }
+    clearSyncedWidgetTokenUserId();
     await clearNativeWidgetConfig();
     setUser(null);
     setIsAdmin(false);
-    setWidgetTokens([]);
+    setWidgetConnected(false);
     syncedUserIdRef.current = null;
+    provisioningUserIdRef.current = null;
   }, []);
 
-  const refreshWidgetTokens = useCallback(async () => {
-    if (!user) return;
-    const tokens = await listUserWidgetTokens(user.id);
-    setWidgetTokens(tokens);
-  }, [user]);
+  const refreshAndroidWidget = useCallback(async (): Promise<boolean> => {
+    if (!isNativeWidgetHost) return false;
+    return widgetBridge.refreshWidget();
+  }, [isNativeWidgetHost]);
 
-  const generateWidgetToken = useCallback(
-    async (label: string) => {
-      if (!user) return { error: 'Sign in first to generate a Widget API token.' };
-      const res = await createUserWidgetToken(user.id, label);
-      if ('rawToken' in res) {
-        setWidgetTokens((prev) => [res.summary, ...prev]);
-        // Automatically push token into native Android widget if running inside Capacitor
-        await syncNativeWidgetConfig(res.rawToken);
-      }
-      return res;
-    },
-    [user],
-  );
-
-  const revokeWidgetToken = useCallback(
-    async (tokenId: string) => {
-      if (!user) return false;
-      const res = await revokeUserWidgetToken(user.id, tokenId);
-      if (res.ok) {
-        setWidgetTokens((prev) =>
-          prev.map((t) =>
-            t.id === tokenId ? { ...t, revokedAt: new Date().toISOString() } : t,
-          ),
-        );
-        await clearNativeWidgetConfig();
-        return true;
-      }
+  const resetAndroidWidgetToken = useCallback(async (): Promise<boolean> => {
+    if (!isNativeWidgetHost || !user) return false;
+    setWidgetSyncing(true);
+    try {
+      const existing = await listUserWidgetTokens(user.id);
+      const activeAndroidTokens = existing.filter(
+        (t) => !t.revokedAt && t.label === ANDROID_HOME_WIDGET_LABEL,
+      );
+      await Promise.all(
+        activeAndroidTokens.map((t) => revokeUserWidgetToken(user.id, t.id).catch(() => null)),
+      );
+      clearSyncedWidgetTokenUserId();
+      await clearNativeWidgetConfig();
+      const result = await ensureNativeWidgetTokenProvisioned({
+        userId: user.id,
+        createToken: createUserWidgetToken,
+      });
+      const connected = result.status === 'provisioned';
+      setWidgetConnected(connected);
+      return connected;
+    } catch {
       return false;
-    },
-    [user],
-  );
+    } finally {
+      setWidgetSyncing(false);
+    }
+  }, [isNativeWidgetHost, user]);
 
   return {
     configured,
     loading,
     user,
     isAdmin,
-    widgetTokens,
+    isNativeWidgetHost,
+    widgetConnected,
+    widgetSyncing,
     signIn,
     signUp,
     resetPassword,
     signOut,
-    refreshWidgetTokens,
-    generateWidgetToken,
-    revokeWidgetToken,
+    refreshAndroidWidget,
+    resetAndroidWidgetToken,
   };
 }
