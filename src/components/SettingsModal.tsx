@@ -3,8 +3,13 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
+  Cloud,
+  Copy,
   Download,
   ExternalLink,
+  KeyRound,
+  LogOut,
   Music2,
   Plus,
   Smartphone,
@@ -15,6 +20,7 @@ import {
 import { MonochromeTabs } from './MonochromeTabs';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { UseSpotifyAuthResult } from '../hooks/useSpotify';
+import type { UseSupabaseAuthResult } from '../hooks/useSupabaseAuth';
 import {
   BACKDROP_VARIANTS,
   MODAL_VARIANTS,
@@ -34,6 +40,8 @@ interface SettingsModalProps {
   settings: AppSettings;
   pinnedPlaylists: PinnedPlaylist[];
   spotify: UseSpotifyAuthResult;
+  supabaseAuth: UseSupabaseAuthResult;
+  onOpenAuthModal: () => void;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onAddPinnedPlaylist: (name: string, playlistId: string) => void;
@@ -48,6 +56,8 @@ export function SettingsModal({
   settings,
   pinnedPlaylists,
   spotify,
+  supabaseAuth,
+  onOpenAuthModal,
   onClose,
   onUpdateSettings,
   onAddPinnedPlaylist,
@@ -58,17 +68,24 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const deepLinkCleanupRef = useRef<(() => void) | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const [showIosGuide, setShowIosGuide] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
   const [playlistInput, setPlaylistInput] = useState('');
   const [playlistError, setPlaylistError] = useState<string | null>(null);
+  const [widgetLabel, setWidgetLabel] = useState('Android Home Widget');
+  const [widgetBusy, setWidgetBusy] = useState(false);
+  const [widgetError, setWidgetError] = useState<string | null>(null);
+  const [freshRawToken, setFreshRawToken] = useState<string | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   useEffect(() => {
     return () => {
       deepLinkCleanupRef.current?.();
       deepLinkCleanupRef.current = null;
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     };
   }, []);
 
@@ -498,7 +515,218 @@ export function SettingsModal({
                 </div>
               </div>
 
-              {/* 6. Export / Import JSON backup */}
+              {/* 6. Cloud Account (Supabase Open Registration) */}
+              <div
+                data-testid="settings-supabase-section"
+                className="border-t border-white/[0.08] pt-5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Cloud className="h-4 w-4 text-[#A1A1AA]" />
+                    <p className="text-sm font-medium text-white">Cloud Sync &amp; Account</p>
+                  </div>
+                  <span
+                    data-testid="supabase-status-badge"
+                    className={`inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium ${
+                      supabaseAuth.user
+                        ? 'border-white/30 bg-white/12 text-white'
+                        : 'border-white/10 bg-white/[0.03] text-[#A1A1AA]'
+                    }`}
+                  >
+                    {supabaseAuth.user
+                      ? supabaseAuth.isAdmin
+                        ? 'Synced · Admin'
+                        : 'Synced'
+                      : 'Local-only'}
+                  </span>
+                </div>
+
+                {supabaseAuth.user ? (
+                  <div className="mt-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-white">
+                        {supabaseAuth.user.email}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
+                        Private progress synced with strict row-level security.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        void supabaseAuth.signOut();
+                      }}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3 text-xs font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-2.5">
+                    <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-xs leading-relaxed text-[#A1A1AA]">
+                      {supabaseAuth.configured
+                        ? 'Browsing offline in local-only mode. Sign in or create an account to sync across devices and access shared Wiwarana PDFs.'
+                        : 'Supabase credentials not configured yet — running safely in local-only mode using browser storage.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAuthModal();
+                      }}
+                      className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+                    >
+                      Sign In / Create Account
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 7. Android Home Widget API Token (SHA-256 Hash Only) */}
+              <div
+                data-testid="settings-widget-token-section"
+                className="border-t border-white/[0.08] pt-5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="h-4 w-4 text-[#A1A1AA]" />
+                    <p className="text-sm font-medium text-white">Android Widget API Token</p>
+                  </div>
+                  <span className="font-mono text-[10px] text-[#71717A]">/api/widget-summary</span>
+                </div>
+                <p className="mt-1 text-xs text-[#A1A1AA]">
+                  Generates a 1-time secret token for the native Capacitor Android widget. Only its
+                  SHA-256 hash is stored in Supabase.
+                </p>
+
+                {!supabaseAuth.configured || !supabaseAuth.user ? (
+                  <p className="mt-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-xs text-[#A1A1AA]">
+                    {supabaseAuth.configured
+                      ? 'Sign in above to generate and manage Android Widget API tokens.'
+                      : 'Configure Supabase and sign in to enable cloud Android Widget API tokens.'}
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2.5">
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setWidgetBusy(true);
+                        setWidgetError(null);
+                        setFreshRawToken(null);
+                        const res = await supabaseAuth.generateWidgetToken(widgetLabel);
+                        setWidgetBusy(false);
+                        if ('rawToken' in res) {
+                          setFreshRawToken(res.rawToken);
+                          setWidgetLabel('Android Home Widget');
+                        } else {
+                          setWidgetError(res.error);
+                        }
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={widgetLabel}
+                        onChange={(e) => setWidgetLabel(e.target.value)}
+                        placeholder="Device label (e.g. Pixel 9)"
+                        aria-label="Widget token label"
+                        maxLength={60}
+                        className="h-9 min-w-0 flex-1 rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-white placeholder:text-[#52525B] focus:border-white/30 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={widgetBusy}
+                        className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl bg-white px-3.5 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7] disabled:opacity-50"
+                      >
+                        {widgetBusy ? 'Creating…' : 'Generate'}
+                      </button>
+                    </form>
+
+                    {widgetError && (
+                      <p role="alert" className="text-xs text-[#D4D4D8]">
+                        {widgetError}
+                      </p>
+                    )}
+
+                    {freshRawToken && (
+                      <div className="rounded-xl border border-white/25 bg-white/[0.07] p-3">
+                        <p className="text-[11px] font-semibold text-white">
+                          Copy token now — shown once only
+                        </p>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <code className="min-w-0 flex-1 truncate rounded-lg bg-[#0A0A0C] px-2.5 py-1.5 font-mono text-[11px] text-white">
+                            {freshRawToken}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(freshRawToken).catch(() => {});
+                              setTokenCopied(true);
+                              if (copiedTimerRef.current !== null) {
+                                window.clearTimeout(copiedTimerRef.current);
+                              }
+                              copiedTimerRef.current = window.setTimeout(() => {
+                                copiedTimerRef.current = null;
+                                setTokenCopied(false);
+                              }, 2000);
+                            }}
+                            aria-label="Copy generated widget token"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 text-[11px] font-medium text-white hover:bg-white/18"
+                          >
+                            {tokenCopied ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>{tokenCopied ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {supabaseAuth.widgetTokens.length > 0 && (
+                      <ul className="space-y-1.5" aria-label="Widget API tokens">
+                        {supabaseAuth.widgetTokens.map((tok) => {
+                          const revoked = Boolean(tok.revokedAt);
+                          return (
+                            <li
+                              key={tok.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"
+                            >
+                              <div className="min-w-0">
+                                <p
+                                  className={`truncate text-xs font-medium ${
+                                    revoked ? 'text-[#71717A] line-through' : 'text-white'
+                                  }`}
+                                >
+                                  {tok.label}
+                                </p>
+                                <p className="text-[10px] text-[#71717A] tabular-nums">
+                                  {revoked ? 'Revoked' : 'Active'} ·{' '}
+                                  {tok.createdAt.slice(0, 10)}
+                                </p>
+                              </div>
+                              {!revoked && (
+                                <button
+                                  type="button"
+                                  onClick={() => void supabaseAuth.revokeWidgetToken(tok.id)}
+                                  className="inline-flex h-7 items-center rounded-lg border border-white/12 px-2.5 text-[11px] text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                                >
+                                  Revoke
+                                </button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 8. Export / Import JSON backup */}
               <div className="border-t border-white/[0.08] pt-5">
                 <p className="text-sm font-medium text-white">Local Data Backup</p>
                 <p className="mt-0.5 text-xs text-[#A1A1AA]">

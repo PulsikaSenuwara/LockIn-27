@@ -7,9 +7,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CloudUpload,
+  ExternalLink,
   FileText,
   FileUp,
   Flag,
+  Lock,
   Plus,
   RotateCcw,
   X,
@@ -33,6 +36,7 @@ import {
   resolveWiwaranaMapping,
   type McqRunnerMode,
 } from '../lib/mcq';
+import { createWiwaranaSignedUrl, uploadAdminWiwaranaPdf } from '../lib/supabase';
 import { formatTimerClock } from '../lib/time';
 import type {
   BookPageIndexEntry,
@@ -68,6 +72,9 @@ interface PastPaperRunnerProps {
     qPageOverride: number | null;
     notes: string;
   }) => void;
+  supabaseConfigured?: boolean;
+  isAuthenticated?: boolean;
+  isAdmin?: boolean;
   onOverlayChange?: (open: boolean) => void;
 }
 
@@ -88,6 +95,9 @@ export function PastPaperRunner({
   onUpdateAttempt,
   onAutoSaveMcqMistake,
   onSaveWiwaranaMapping,
+  supabaseConfigured = false,
+  isAuthenticated = false,
+  isAdmin = false,
   onOverlayChange,
 }: PastPaperRunnerProps) {
   const [mode, setMode] = useState<McqRunnerMode>('classified');
@@ -107,12 +117,18 @@ export function PastPaperRunner({
   const [wiwaranaSavedNotice, setWiwaranaSavedNotice] = useState(false);
   const [mistakeSyncNotice, setMistakeSyncNotice] = useState<string | null>(null);
 
-  // Local PDF preview slot inside Wiwarana Drawer (Phase 2 local instant preview)
+  // Local PDF preview + Phase 4 Supabase private signed URL / Admin PDF upload
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const adminPdfInputRef = useRef<HTMLInputElement | null>(null);
   const mistakeNoticeTimerRef = useRef<number | null>(null);
   const wiwaranaNoticeTimerRef = useRef<number | null>(null);
   const [localPdfUrl, setLocalPdfUrl] = useState<string | null>(null);
   const [localPdfName, setLocalPdfName] = useState<string | null>(null);
+  const [signedPdfUrl, setSignedPdfUrl] = useState<string | null>(null);
+  const [signedPdfLoading, setSignedPdfLoading] = useState(false);
+  const [vaultFeedback, setVaultFeedback] = useState<string | null>(null);
+  const [adminAuthorNote, setAdminAuthorNote] = useState('Self-authored original Wiwarana notes');
+  const [adminUploading, setAdminUploading] = useState(false);
 
   // Single Add Question form
   const units = useMemo(() => getUnitsBySubject(subject), [subject]);
@@ -1230,40 +1246,68 @@ export function PastPaperRunner({
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <span className="text-[#A1A1AA]">Storage Key (Phase 4)</span>
+                  <span className="text-[#A1A1AA]">Private Storage Path</span>
                   <span className="truncate font-mono text-[11px] text-[#A1A1AA]">
                     {resolvedWiwarana.storageBucketPath}
                   </span>
                 </div>
               </div>
 
-              {/* Instant Local PDF Preview Slot (Phase 2) / Phase 4 Supabase Signed URL Slot */}
+              {/* PDF Preview Slot: Private Supabase Signed URL (1h) OR Local Device PDF */}
               <div className="mt-4 rounded-2xl border border-white/12 bg-[#0A0A0C]/80 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText className="h-4 w-4 shrink-0 text-[#A1A1AA]" />
                     <span className="truncate text-xs font-medium text-white">
-                      {localPdfName ?? 'Local PDF Preview Slot'}
+                      {localPdfName ??
+                        (signedPdfUrl ? 'Signed Vault PDF (1h URL)' : 'Wiwarana PDF Viewer')}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {supabaseConfigured && isAuthenticated && (
+                      <button
+                        type="button"
+                        disabled={signedPdfLoading}
+                        onClick={async () => {
+                          setSignedPdfLoading(true);
+                          setVaultFeedback(null);
+                          const res = await createWiwaranaSignedUrl(
+                            resolvedWiwarana.storageBucketPath,
+                          );
+                          setSignedPdfLoading(false);
+                          if ('url' in res) {
+                            setSignedPdfUrl(res.url);
+                          } else {
+                            setVaultFeedback(res.error);
+                          }
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3 text-[11px] font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7] disabled:opacity-50"
+                      >
+                        <Lock className="h-3 w-3" />
+                        <span>{signedPdfLoading ? 'Signing…' : 'Open Vault PDF'}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => pdfInputRef.current?.click()}
                       className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3 text-[11px] font-medium text-white transition-colors duration-[180ms] hover:bg-white/14"
                     >
                       <FileUp className="h-3 w-3" />
-                      <span>{localPdfUrl ? 'Switch PDF' : 'Load Local PDF'}</span>
+                      <span>{localPdfUrl ? 'Switch Local PDF' : 'Load Local PDF'}</span>
                     </button>
-                    {localPdfUrl && (
+
+                    {(localPdfUrl || signedPdfUrl) && (
                       <button
                         type="button"
                         onClick={() => {
-                          URL.revokeObjectURL(localPdfUrl);
+                          if (localPdfUrl) URL.revokeObjectURL(localPdfUrl);
                           setLocalPdfUrl(null);
                           setLocalPdfName(null);
+                          setSignedPdfUrl(null);
+                          setVaultFeedback(null);
                         }}
-                        aria-label="Clear local PDF preview"
+                        aria-label="Clear PDF preview"
                         className="inline-flex h-8 items-center rounded-full border border-white/10 px-2.5 text-[11px] text-[#A1A1AA] hover:text-white"
                       >
                         Clear
@@ -1280,23 +1324,115 @@ export function PastPaperRunner({
                   />
                 </div>
 
-                {localPdfUrl ? (
-                  <div className="mt-3 overflow-hidden rounded-xl border border-white/10 bg-[#121215]">
-                    <iframe
-                      title={`Wiwarana PDF Preview page ${resolvedWiwarana.resolvedPage}`}
-                      src={`${localPdfUrl}#page=${resolvedWiwarana.resolvedPage}`}
-                      className="h-64 w-full bg-[#121215]"
-                    />
+                {vaultFeedback && (
+                  <p role="status" className="mt-2.5 text-xs text-[#D4D4D8]">
+                    {vaultFeedback}
+                  </p>
+                )}
+
+                {localPdfUrl || signedPdfUrl ? (
+                  <div className="mt-3 space-y-2">
+                    <div className="overflow-hidden rounded-xl border border-white/10 bg-[#121215]">
+                      <iframe
+                        title={`Wiwarana PDF Preview page ${resolvedWiwarana.resolvedPage}`}
+                        src={`${localPdfUrl ?? signedPdfUrl}#page=${resolvedWiwarana.resolvedPage}`}
+                        className="h-64 w-full bg-[#121215]"
+                      />
+                    </div>
+                    {signedPdfUrl && !localPdfUrl && (
+                      <a
+                        href={`${signedPdfUrl}#page=${resolvedWiwarana.resolvedPage}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-[11px] text-[#A1A1AA] transition-colors duration-[180ms] hover:text-white"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>Open signed PDF in new tab (p. {resolvedWiwarana.resolvedPage})</span>
+                      </a>
+                    )}
                   </div>
                 ) : (
                   <p className="mt-2.5 text-xs leading-relaxed text-[#A1A1AA]">
-                    Load a local PDF for instant page{' '}
-                    <span className="text-white tabular-nums">
-                      {resolvedWiwarana.resolvedPage}
-                    </span>{' '}
-                    preview now, or connect Phase 4 Supabase private signed URLs for Rosa
-                    sir&apos;s Physics Wiwarana and shared reference books.
+                    {supabaseConfigured && isAuthenticated
+                      ? `Open the uploaded original Wiwarana PDF via a 1-hour private signed URL or load a local PDF from your device at page ${resolvedWiwarana.resolvedPage}.`
+                      : `Load a local PDF from your device for instant page ${resolvedWiwarana.resolvedPage} preview, or sign in with Supabase to open shared original Wiwarana PDFs via signed URLs.`}
                   </p>
+                )}
+
+                {/* Admin-only Private Storage PDF Upload (enforced by app_admins RLS) */}
+                {isAdmin && supabaseConfigured && (
+                  <div className="mt-4 border-t border-white/10 pt-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-white">
+                        Admin Vault Upload
+                      </p>
+                      <span className="rounded-full border border-white/20 px-2 py-0.5 text-[10px] text-[#D4D4D8]">
+                        wiwarana-pdfs
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[#A1A1AA]">
+                      Upload your own self-authored original Wiwarana PDF for{' '}
+                      {SUBJECT_MAP[subject].name} ({activeQuestion.year}).
+                    </p>
+                    <input
+                      type="text"
+                      value={adminAuthorNote}
+                      onChange={(e) => setAdminAuthorNote(e.target.value)}
+                      placeholder="Author note (e.g. Self-authored 2024 notes)"
+                      aria-label="Original Wiwarana PDF author note"
+                      className="mt-2 h-9 w-full rounded-xl border border-white/12 bg-white/[0.03] px-3 text-xs text-white placeholder:text-[#52525B]"
+                    />
+                    <input
+                      ref={adminPdfInputRef}
+                      type="file"
+                      accept="application/pdf"
+                      className="hidden"
+                      aria-label="Upload original Wiwarana PDF to private storage"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setAdminUploading(true);
+                        setVaultFeedback(null);
+                        const res = await uploadAdminWiwaranaPdf({
+                          file,
+                          subject,
+                          year: activeQuestion.year,
+                          bookTitle: wiwBookEdit.trim() || resolvedWiwarana.bookTitle,
+                          authorNote: adminAuthorNote,
+                          startPageOffset: Math.max(1, Number(wiwStartPageEdit) || 1),
+                        });
+                        setAdminUploading(false);
+                        if (adminPdfInputRef.current) adminPdfInputRef.current.value = '';
+                        if ('storagePath' in res) {
+                          onSaveWiwaranaMapping({
+                            question: activeQuestion,
+                            bookTitle: wiwBookEdit.trim() || resolvedWiwarana.bookTitle,
+                            startPageOffset: Math.max(1, Number(wiwStartPageEdit) || 1),
+                            qPageOverride: wiwOverridePageEdit.trim()
+                              ? Number(wiwOverridePageEdit)
+                              : null,
+                            notes: wiwNoteEdit.trim(),
+                          });
+                          setVaultFeedback(`Uploaded to private vault: ${res.storagePath}`);
+                        } else {
+                          setVaultFeedback(res.error);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={adminUploading}
+                      onClick={() => adminPdfInputRef.current?.click()}
+                      className="mt-2.5 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white transition-colors duration-[180ms] hover:bg-white/16 disabled:opacity-50"
+                    >
+                      <CloudUpload className="h-3.5 w-3.5" />
+                      <span>
+                        {adminUploading
+                          ? 'Uploading PDF…'
+                          : 'Upload Original Wiwarana PDF (Admin)'}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1315,7 +1451,7 @@ export function PastPaperRunner({
                     type="text"
                     value={wiwBookEdit}
                     onChange={(e) => setWiwBookEdit(e.target.value)}
-                    placeholder="e.g. Rosa Sir Physics Wiwarana (2024)"
+                    placeholder="e.g. Original Physics Wiwarana Notes (2024)"
                     className="mt-1 h-10 w-full rounded-xl border border-white/12 bg-white/[0.03] px-3 text-xs text-white placeholder:text-[#52525B]"
                   />
                 </div>

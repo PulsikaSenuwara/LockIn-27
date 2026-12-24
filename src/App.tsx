@@ -11,8 +11,14 @@ import { StudyMode } from './components/StudyMode';
 import { PastPaperRunner } from './components/PastPaperRunner';
 import { FirstLoginMediumModal } from './components/FirstLoginMediumModal';
 import { SettingsModal } from './components/SettingsModal';
+import { AuthScreen } from './components/AuthScreen';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useSpotifyAuth } from './hooks/useSpotify';
+import { useSupabaseAuth } from './hooks/useSupabaseAuth';
+import {
+  shouldPromptFirstLoginMedium,
+  shouldShowAuthGate,
+} from './lib/authValidation';
 import {
   applySweepTintCssVars,
   navigateWithSweep as runUnifiedSweep,
@@ -26,6 +32,11 @@ import {
   saveFullStoreState,
   saveStoreSlice,
 } from './lib/storage';
+import {
+  deleteRemoteRow,
+  pushPrivateStoreToSupabase,
+  syncAndMigrateStoreWithSupabase,
+} from './lib/supabase';
 import { getColomboDateKey } from './lib/time';
 import type {
   AmbientPresetId,
@@ -60,6 +71,8 @@ export default function App() {
   const [route, setRoute] = useState<RouteState>({ view: 'home' });
   const [splashDone, setSplashDone] = useState<boolean>(() => isAutostart());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authScreenManualOpen, setAuthScreenManualOpen] = useState(false);
+  const [continuedOffline, setContinuedOffline] = useState(false);
   const [isSweeping, setIsSweeping] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [viewReveal, setViewReveal] = useState<{
@@ -70,8 +83,31 @@ export default function App() {
 
   const isTransitioningRef = useRef(false);
   const revealSeqRef = useRef(0);
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const syncDebounceRef = useRef<number | null>(null);
   const isOnline = useOnlineStatus();
   const spotify = useSpotifyAuth();
+
+  const handleSupabaseSignedIn = useCallback(async (userId: string) => {
+    setAuthScreenManualOpen(false);
+    setContinuedOffline(false);
+    const synced = await syncAndMigrateStoreWithSupabase(userId, storeRef.current);
+    if (synced) {
+      saveFullStoreState(synced.state);
+      setStore(synced.state);
+    }
+  }, []);
+
+  const supabaseAuth = useSupabaseAuth(handleSupabaseSignedIn);
+
+  useEffect(() => {
+    return () => {
+      if (syncDebounceRef.current !== null) {
+        window.clearTimeout(syncDebounceRef.current);
+      }
+    };
+  }, []);
 
   // Keep dark monochrome root attributes locked & subscribe to global sweep active state
   useEffect(() => {
@@ -104,6 +140,21 @@ export default function App() {
     applySweepTintCssVars(store.app_settings.sweepTint);
   }, [store.app_settings.sweepTint]);
 
+  const scheduleCloudSync = useCallback(
+    (nextState: LockInStoreState) => {
+      const uid = supabaseAuth.user?.id;
+      if (!uid) return;
+      if (syncDebounceRef.current !== null) {
+        window.clearTimeout(syncDebounceRef.current);
+      }
+      syncDebounceRef.current = window.setTimeout(() => {
+        syncDebounceRef.current = null;
+        void pushPrivateStoreToSupabase(uid, nextState);
+      }, 650);
+    },
+    [supabaseAuth.user?.id],
+  );
+
   const updateSlice = useCallback(
     <K extends keyof LockInStoreState>(
       key: K,
@@ -112,10 +163,12 @@ export default function App() {
       setStore((prev) => {
         const nextVal = updater(prev[key]);
         saveStoreSlice(key, nextVal);
-        return { ...prev, [key]: nextVal };
+        const nextState = { ...prev, [key]: nextVal };
+        scheduleCloudSync(nextState);
+        return nextState;
       });
     },
-    [],
+    [scheduleCloudSync],
   );
 
   // Settings
@@ -170,8 +223,9 @@ export default function App() {
   const handleDeleteTodo = useCallback(
     (id: string) => {
       updateSlice('todos', (prev) => prev.filter((item) => item.id !== id));
+      if (supabaseAuth.user) void deleteRemoteRow('todos', id);
     },
-    [updateSlice],
+    [supabaseAuth.user, updateSlice],
   );
 
   // Syllabus Units
@@ -226,8 +280,9 @@ export default function App() {
   const handleDeletePastPaperLog = useCallback(
     (id: string) => {
       updateSlice('past_paper_logs', (prev) => prev.filter((l) => l.id !== id));
+      if (supabaseAuth.user) void deleteRemoteRow('past_paper_logs', id);
     },
-    [updateSlice],
+    [supabaseAuth.user, updateSlice],
   );
 
   const handleAddMistake = useCallback(
@@ -257,8 +312,9 @@ export default function App() {
   const handleDeleteMistake = useCallback(
     (id: string) => {
       updateSlice('mistakes', (prev) => prev.filter((m) => m.id !== id));
+      if (supabaseAuth.user) void deleteRemoteRow('mistakes', id);
     },
-    [updateSlice],
+    [supabaseAuth.user, updateSlice],
   );
 
   const handleAutoSaveMcqMistake = useCallback(
@@ -313,8 +369,9 @@ export default function App() {
   const handleDeleteResource = useCallback(
     (id: string) => {
       updateSlice('resources', (prev) => prev.filter((r) => r.id !== id));
+      if (supabaseAuth.user) void deleteRemoteRow('resources', id);
     },
-    [updateSlice],
+    [supabaseAuth.user, updateSlice],
   );
 
   // Pinned Spotify Playlists
@@ -524,8 +581,20 @@ export default function App() {
   }, [store.mcq_questions]);
 
   const isStudyMode = route.view === 'study';
-  const showFirstMediumModal =
-    splashDone && !store.app_settings.hasSelectedMedium && !isAutostart();
+  const showAuthScreen = shouldShowAuthGate({
+    configured: supabaseAuth.configured,
+    loading: supabaseAuth.loading,
+    hasUser: Boolean(supabaseAuth.user),
+    continuedOffline,
+    manualOpen: authScreenManualOpen,
+  });
+  const showFirstMediumModal = shouldPromptFirstLoginMedium({
+    splashDone,
+    authGateOpen: showAuthScreen,
+    authLoading: supabaseAuth.configured && supabaseAuth.loading,
+    hasSelectedMedium: store.app_settings.hasSelectedMedium,
+    isAutostart: isAutostart(),
+  });
 
   return (
     <MotionConfig reducedMotion="user">
@@ -561,26 +630,39 @@ export default function App() {
           {/* Brief liquid-metal splash screen — unmounts cleanly after initial load */}
           {!splashDone && <LiquidMetalSplash onDone={handleSplashDone} />}
 
-          {/* Active View (brief GPU-only optical reveal anchored at clicked button center) */}
-          <div
-            key={
-              route.view === 'home'
-                ? 'home'
-                : route.view === 'subject'
-                  ? `subject-${route.subject}`
-                  : route.view === 'study'
-                    ? `study-${route.subject}`
-                    : `mcq-${route.subject}`
-            }
-            data-testid="active-view-stage"
-            className={viewReveal ? 'relative z-10 animate-view-reveal' : undefined}
-            style={
-              viewReveal
-                ? { transformOrigin: `${viewReveal.originX}px ${viewReveal.originY}px` }
-                : undefined
-            }
-          >
-            {route.view === 'home' && (
+          {/* Centered Pure-Monochrome Supabase Auth Screen (auto-shown when configured & signed out, or opened from Settings) */}
+          {showAuthScreen ? (
+            <AuthScreen
+              auth={supabaseAuth}
+              onContinueOffline={() => {
+                setContinuedOffline(true);
+                setAuthScreenManualOpen(false);
+              }}
+              onAuthSuccess={() => {
+                setContinuedOffline(false);
+                setAuthScreenManualOpen(false);
+              }}
+            />
+          ) : (
+            <div
+              key={
+                route.view === 'home'
+                  ? 'home'
+                  : route.view === 'subject'
+                    ? `subject-${route.subject}`
+                    : route.view === 'study'
+                      ? `study-${route.subject}`
+                      : `mcq-${route.subject}`
+              }
+              data-testid="active-view-stage"
+              className={viewReveal ? 'relative z-10 animate-view-reveal' : undefined}
+              style={
+                viewReveal
+                  ? { transformOrigin: `${viewReveal.originX}px ${viewReveal.originY}px` }
+                  : undefined
+              }
+            >
+              {route.view === 'home' && (
               <HomeDashboard
                 examDate={store.app_settings.examDate}
                 sessions={store.study_sessions}
@@ -678,12 +760,16 @@ export default function App() {
                 onUpdateAttempt={handleUpdateAttempt}
                 onAutoSaveMcqMistake={handleAutoSaveMcqMistake}
                 onSaveWiwaranaMapping={handleSaveWiwaranaMapping}
+                supabaseConfigured={supabaseAuth.configured}
+                isAuthenticated={Boolean(supabaseAuth.user)}
+                isAdmin={supabaseAuth.isAdmin}
                 onOverlayChange={setOverlayOpen}
               />
             )}
-          </div>
+            </div>
+          )}
 
-          {/* First-open topicMedium picker modal */}
+          {/* First-open / first-login topicMedium picker modal */}
           <FirstLoginMediumModal
             open={showFirstMediumModal}
             onSelect={handleSelectInitialMedium}
@@ -695,6 +781,8 @@ export default function App() {
             settings={store.app_settings}
             pinnedPlaylists={store.pinned_playlists}
             spotify={spotify}
+            supabaseAuth={supabaseAuth}
+            onOpenAuthModal={() => setAuthScreenManualOpen(true)}
             onClose={() => setSettingsOpen(false)}
             onUpdateSettings={handleUpdateSettings}
             onAddPinnedPlaylist={handleAddPinnedPlaylist}
