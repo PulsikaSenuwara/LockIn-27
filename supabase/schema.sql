@@ -38,9 +38,21 @@ create table if not exists public.app_settings (
   bg_mode text not null default 'fluid' check (bg_mode in ('fluid', 'galaxy')),
   sweep_tint text not null default 'monochrome' check (sweep_tint in ('monochrome', 'blue')),
   cursor_ship boolean not null default false,
+  home_cards jsonb not null default '{"workedHours":true,"heatmap":true,"todos":true}'::jsonb,
   pinned_playlists jsonb not null default '[]'::jsonb,
+  spotify_auto_sync boolean not null default false,
+  spotify_refresh_token text,
   updated_at timestamptz not null default now()
 );
+
+alter table public.app_settings
+  add column if not exists home_cards jsonb not null default '{"workedHours":true,"heatmap":true,"todos":true}'::jsonb;
+
+alter table public.app_settings
+  add column if not exists spotify_auto_sync boolean not null default false;
+
+alter table public.app_settings
+  add column if not exists spotify_refresh_token text;
 
 alter table public.app_settings enable row level security;
 

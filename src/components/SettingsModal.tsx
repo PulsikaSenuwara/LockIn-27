@@ -16,6 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { InstallAppModal } from './InstallAppModal';
 import { MonochromeTabs } from './MonochromeTabs';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { UseSpotifyAuthResult } from '../hooks/useSpotify';
@@ -76,13 +77,19 @@ export function SettingsModal({
   const deepLinkCleanupRef = useRef<(() => void) | null>(null);
   const widgetNoticeTimerRef = useRef<number | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
-  const [showIosGuide, setShowIosGuide] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
   const [playlistInput, setPlaylistInput] = useState('');
   const [playlistError, setPlaylistError] = useState<string | null>(null);
   const [widgetAction, setWidgetAction] = useState<'refresh' | 'reset' | null>(null);
   const [widgetNotice, setWidgetNotice] = useState<string | null>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+
+  useEffect(() => {
+    if (!open) {
+      setInstallModalOpen(false);
+    }
+  }, [open]);
 
   useEffect(() => {
     return () => {
@@ -149,7 +156,8 @@ export function SettingsModal({
         : 'Not connected';
 
   return (
-    <AnimatePresence>
+    <>
+      <AnimatePresence>
       {open && (
         <motion.div
           key="settings-modal-backdrop"
@@ -825,43 +833,33 @@ export function SettingsModal({
                 )}
               </div>
 
-              {/* 5. Hosted PWA Install Prompt (auto-hidden in standalone mode) */}
-              {!isInstalled && (isInstallable || isIOS) && (
+              {/* 9. Install LockIn 27 App (PWA / Android APK chooser — hidden inside native APK) */}
+              {!supabaseAuth.isNativeWidgetHost && (
                 <div className="border-t border-white/[0.08] pt-5">
-                  {isInstallable ? (
-                    <button
-                      type="button"
-                      onClick={() => void install()}
-                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
-                    >
-                      <Smartphone className="h-4 w-4" />
-                      <span>Install LockIn 27 App</span>
-                    </button>
-                  ) : (
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setShowIosGuide((v) => !v)}
-                        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-semibold text-white transition-colors duration-[180ms] hover:bg-white/12"
-                      >
-                        <Smartphone className="h-4 w-4" />
-                        <span>Install on iOS Safari</span>
-                      </button>
-                      {showIosGuide && (
-                        <p className="mt-2.5 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs leading-relaxed text-[#A1A1AA]">
-                          1. Tap the Share button in Safari.
-                          <br />
-                          2. Scroll down and tap Add to Home Screen.
-                        </p>
-                      )}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    data-testid="settings-install-app-btn"
+                    onClick={() => setInstallModalOpen(true)}
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+                  >
+                    <Smartphone className="h-4 w-4" />
+                    <span>Install LockIn 27 App</span>
+                  </button>
                 </div>
               )}
             </div>
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+      </AnimatePresence>
+      <InstallAppModal
+        open={open && installModalOpen}
+        isInstallable={isInstallable}
+        isInstalled={isInstalled}
+        isIOS={isIOS}
+        onInstallPwa={install}
+        onClose={() => setInstallModalOpen(false)}
+      />
+    </>
   );
 }

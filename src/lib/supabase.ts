@@ -171,6 +171,201 @@ export function mergeLocalAndRemoteStore(
   });
 }
 
+export interface RemoteAppSettingsRow {
+  topic_medium?: unknown;
+  exam_date?: unknown;
+  bg_mode?: unknown;
+  sweep_tint?: unknown;
+  cursor_ship?: unknown;
+  home_cards?: unknown;
+  pinned_playlists?: unknown;
+  spotify_auto_sync?: unknown;
+  spotify_refresh_token?: unknown;
+}
+
+export function extractRemoteSpotifyRefreshToken(
+  sRow: RemoteAppSettingsRow | null | undefined,
+): string | null {
+  if (!sRow || typeof sRow !== 'object') return null;
+  const raw = sRow.spotify_refresh_token;
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+/**
+ * Pure mapper converting a Supabase `app_settings` row into partial local AppSettings.
+ * Preserves remote `topic_medium`, `home_cards`, and `spotify_auto_sync` accurately across devices.
+ */
+export function extractRemoteAppSettings(
+  sRow: RemoteAppSettingsRow | null | undefined,
+  fallback: AppSettings,
+): Partial<AppSettings> | undefined {
+  if (!sRow || typeof sRow !== 'object') return undefined;
+
+  const hasRemoteMedium = sRow.topic_medium === 'en' || sRow.topic_medium === 'si';
+  const rawHomeCards =
+    sRow.home_cards && typeof sRow.home_cards === 'object' && !Array.isArray(sRow.home_cards)
+      ? (sRow.home_cards as Record<string, unknown>)
+      : null;
+
+  const homeCards = rawHomeCards
+    ? {
+        workedHours:
+          typeof rawHomeCards.workedHours === 'boolean'
+            ? rawHomeCards.workedHours
+            : fallback.homeCards.workedHours,
+        heatmap:
+          typeof rawHomeCards.heatmap === 'boolean'
+            ? rawHomeCards.heatmap
+            : fallback.homeCards.heatmap,
+        todos:
+          typeof rawHomeCards.todos === 'boolean'
+            ? rawHomeCards.todos
+            : fallback.homeCards.todos,
+      }
+    : fallback.homeCards;
+
+  return {
+    topicMedium: hasRemoteMedium
+      ? (sRow.topic_medium as AppSettings['topicMedium'])
+      : fallback.topicMedium,
+    hasSelectedMedium: hasRemoteMedium || fallback.hasSelectedMedium,
+    examDate:
+      typeof sRow.exam_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(sRow.exam_date)
+        ? sRow.exam_date
+        : fallback.examDate,
+    bgMode:
+      sRow.bg_mode === 'fluid' || sRow.bg_mode === 'galaxy'
+        ? (sRow.bg_mode as AppSettings['bgMode'])
+        : fallback.bgMode,
+    sweepTint:
+      sRow.sweep_tint === 'monochrome' || sRow.sweep_tint === 'blue'
+        ? (sRow.sweep_tint as AppSettings['sweepTint'])
+        : fallback.sweepTint,
+    cursorShip:
+      typeof sRow.cursor_ship === 'boolean' ? sRow.cursor_ship : fallback.cursorShip,
+    homeCards,
+    spotifyAutoSync:
+      typeof sRow.spotify_auto_sync === 'boolean'
+        ? sRow.spotify_auto_sync
+        : fallback.spotifyAutoSync,
+  };
+}
+
+export function buildAppSettingsUpsertPayload(
+  userId: string,
+  settings: AppSettings,
+  pinnedPlaylists: PinnedPlaylist[],
+  includeExtendedColumns = true,
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    user_id: userId,
+    topic_medium: settings.hasSelectedMedium ? settings.topicMedium : null,
+    exam_date: settings.examDate,
+    bg_mode: settings.bgMode,
+    sweep_tint: settings.sweepTint,
+    cursor_ship: settings.cursorShip,
+    pinned_playlists: pinnedPlaylists,
+    updated_at: new Date().toISOString(),
+  };
+  if (includeExtendedColumns) {
+    base.home_cards = settings.homeCards;
+    base.spotify_auto_sync = settings.spotifyAutoSync;
+  }
+  return base;
+}
+
+/**
+ * Immediately upserts `app_settings` (including `topic_medium`, `home_cards`,
+ * `pinned_playlists`, and `spotify_auto_sync`) for `userId`.
+ * Automatically falls back to core columns if an existing Supabase instance has not
+ * yet applied the optional `home_cards` / `spotify_auto_sync` ALTER TABLE migration.
+ */
+export async function upsertAppSettingsToSupabase(
+  userId: string,
+  settings: AppSettings,
+  pinnedPlaylists: PinnedPlaylist[],
+): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client || !userId) return false;
+
+  try {
+    const fullPayload = buildAppSettingsUpsertPayload(userId, settings, pinnedPlaylists, true);
+    const { error } = await client
+      .from('app_settings')
+      .upsert(fullPayload, { onConflict: 'user_id' });
+
+    if (!error) return true;
+
+    const errText = `${error.code ?? ''} ${error.message ?? ''}`.toLowerCase();
+    const isMissingColumn =
+      errText.includes('pgrst204') ||
+      errText.includes('42703') ||
+      errText.includes('home_cards') ||
+      errText.includes('spotify_auto_sync') ||
+      errText.includes('column');
+
+    if (isMissingColumn) {
+      const corePayload = buildAppSettingsUpsertPayload(userId, settings, pinnedPlaylists, false);
+      const retry = await client
+        .from('app_settings')
+        .upsert(corePayload, { onConflict: 'user_id' });
+      return !retry.error;
+    }
+
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Saves or explicitly clears `app_settings.spotify_refresh_token` for the authenticated user
+ * (protected by RLS `auth.uid() = user_id`).
+ * - Pass a non-empty string when Spotify OAuth PKCE returns or rotates a refresh token.
+ * - Pass `null` ONLY when the user explicitly clicks "Disconnect" in Settings -> Audio & Spotify.
+ * - Never called on normal Sign Out.
+ */
+export async function saveCloudSpotifyRefreshToken(
+  userId: string,
+  refreshToken: string | null,
+): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client || !userId) return false;
+
+  const cleanValue =
+    typeof refreshToken === 'string' && refreshToken.trim().length > 0
+      ? refreshToken.trim()
+      : null;
+
+  try {
+    const nowIso = new Date().toISOString();
+    const { data, error } = await client
+      .from('app_settings')
+      .update({
+        spotify_refresh_token: cleanValue,
+        updated_at: nowIso,
+      })
+      .eq('user_id', userId)
+      .select('user_id')
+      .maybeSingle();
+
+    if (error) return false;
+    if (data?.user_id) return true;
+
+    const { error: upsertError } = await client.from('app_settings').upsert(
+      {
+        user_id: userId,
+        spotify_refresh_token: cleanValue,
+        updated_at: nowIso,
+      },
+      { onConflict: 'user_id' },
+    );
+    return !upsertError;
+  } catch {
+    return false;
+  }
+}
+
 // ============================================================================
 // Admin Check & Cloud Sync
 // ============================================================================
@@ -194,7 +389,11 @@ export async function checkIsAppAdmin(userId: string): Promise<boolean> {
 export async function syncAndMigrateStoreWithSupabase(
   userId: string,
   localState: LockInStoreState,
-): Promise<{ state: LockInStoreState; hasRemoteSettings: boolean } | null> {
+): Promise<{
+  state: LockInStoreState;
+  hasRemoteSettings: boolean;
+  spotifyRefreshToken: string | null;
+} | null> {
   const client = getSupabaseClient();
   if (!client || !userId) return null;
 
@@ -349,22 +548,10 @@ export async function syncAndMigrateStoreWithSupabase(
       }
     }
 
-    const sRow = settingsRes.data;
+    const sRow = settingsRes.data as RemoteAppSettingsRow | null;
     const hasRemoteSettings = Boolean(sRow);
-    const remoteSettings: Partial<AppSettings> | undefined = sRow
-      ? {
-          topicMedium: sRow.topic_medium ?? localState.app_settings.topicMedium,
-          hasSelectedMedium:
-            Boolean(sRow.topic_medium) || localState.app_settings.hasSelectedMedium,
-          examDate: sRow.exam_date ?? localState.app_settings.examDate,
-          bgMode: sRow.bg_mode ?? localState.app_settings.bgMode,
-          sweepTint: sRow.sweep_tint ?? localState.app_settings.sweepTint,
-          cursorShip:
-            typeof sRow.cursor_ship === 'boolean'
-              ? sRow.cursor_ship
-              : localState.app_settings.cursorShip,
-        }
-      : undefined;
+    const remoteSettings = extractRemoteAppSettings(sRow, localState.app_settings);
+    const spotifyRefreshToken = extractRemoteSpotifyRefreshToken(sRow);
 
     const remotePlaylists: PinnedPlaylist[] = Array.isArray(sRow?.pinned_playlists)
       ? (sRow.pinned_playlists as PinnedPlaylist[])
@@ -390,7 +577,7 @@ export async function syncAndMigrateStoreWithSupabase(
     // Migrate local-only private progress up to Supabase without overwriting existing cloud data
     await pushPrivateStoreToSupabase(userId, merged);
 
-    return { state: merged, hasRemoteSettings };
+    return { state: merged, hasRemoteSettings, spotifyRefreshToken };
   } catch {
     return null;
   }
@@ -407,21 +594,7 @@ export async function pushPrivateStoreToSupabase(
     const tasks: PromiseLike<unknown>[] = [];
 
     tasks.push(
-      client.from('app_settings').upsert(
-        {
-          user_id: userId,
-          topic_medium: state.app_settings.hasSelectedMedium
-            ? state.app_settings.topicMedium
-            : null,
-          exam_date: state.app_settings.examDate,
-          bg_mode: state.app_settings.bgMode,
-          sweep_tint: state.app_settings.sweepTint,
-          cursor_ship: state.app_settings.cursorShip,
-          pinned_playlists: state.pinned_playlists,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'user_id' },
-      ),
+      upsertAppSettingsToSupabase(userId, state.app_settings, state.pinned_playlists),
     );
 
     if (state.study_sessions.length > 0) {

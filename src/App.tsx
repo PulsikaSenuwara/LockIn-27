@@ -36,6 +36,7 @@ import {
   deleteRemoteRow,
   pushPrivateStoreToSupabase,
   syncAndMigrateStoreWithSupabase,
+  upsertAppSettingsToSupabase,
 } from './lib/supabase';
 import { getColomboDateKey } from './lib/time';
 import type {
@@ -87,20 +88,50 @@ export default function App() {
   const storeRef = useRef(store);
   storeRef.current = store;
   const syncDebounceRef = useRef<number | null>(null);
+  const [cloudSettingsHydratedUserId, setCloudSettingsHydratedUserId] = useState<string | null>(
+    null,
+  );
+  const [cloudSpotifyRefreshToken, setCloudSpotifyRefreshToken] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
-  const spotify = useSpotifyAuth();
 
   const handleSupabaseSignedIn = useCallback(async (userId: string) => {
     setAuthScreenManualOpen(false);
     setContinuedOffline(false);
-    const synced = await syncAndMigrateStoreWithSupabase(userId, storeRef.current);
-    if (synced) {
-      saveFullStoreState(synced.state);
-      setStore(synced.state);
+    try {
+      const synced = await syncAndMigrateStoreWithSupabase(userId, storeRef.current);
+      if (synced) {
+        saveFullStoreState(synced.state);
+        setStore(synced.state);
+        setCloudSpotifyRefreshToken(synced.spotifyRefreshToken);
+      }
+    } finally {
+      setCloudSettingsHydratedUserId(userId);
     }
   }, []);
 
   const supabaseAuth = useSupabaseAuth(handleSupabaseSignedIn);
+  const cloudSettingsLoadedForUser =
+    Boolean(supabaseAuth.user) && cloudSettingsHydratedUserId === supabaseAuth.user?.id;
+  const spotify = useSpotifyAuth({
+    userId: supabaseAuth.user?.id ?? null,
+    authLoading: supabaseAuth.loading,
+    cloudRefreshToken: cloudSpotifyRefreshToken,
+    cloudSettingsLoaded: cloudSettingsLoadedForUser,
+    onCloudRefreshTokenChange: setCloudSpotifyRefreshToken,
+  });
+
+  // When signed out, clear hydration marker so the next sign-in always waits for cloud app_settings first
+  // without wiping local preferences, pinned playlists, or per-user Spotify tokens.
+  useEffect(() => {
+    if (!supabaseAuth.user) {
+      setCloudSettingsHydratedUserId(null);
+      setCloudSpotifyRefreshToken(null);
+      if (syncDebounceRef.current !== null) {
+        window.clearTimeout(syncDebounceRef.current);
+        syncDebounceRef.current = null;
+      }
+    }
+  }, [supabaseAuth.user]);
 
   useEffect(() => {
     return () => {
@@ -172,12 +203,23 @@ export default function App() {
     [scheduleCloudSync],
   );
 
-  // Settings
+  // Settings — immediately upsert app_settings (topic_medium, exam_date, bg_mode, sweep_tint,
+  // cursor_ship, home_cards, spotify_auto_sync, pinned_playlists) to Supabase when signed in.
   const handleUpdateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
-      updateSlice('app_settings', (prev) => ({ ...prev, ...patch }));
+      const normalizedPatch: Partial<AppSettings> =
+        patch.topicMedium !== undefined ? { ...patch, hasSelectedMedium: true } : patch;
+      const nextSettings: AppSettings = {
+        ...storeRef.current.app_settings,
+        ...normalizedPatch,
+      };
+      updateSlice('app_settings', (prev) => ({ ...prev, ...normalizedPatch }));
+      const uid = supabaseAuth.user?.id;
+      if (uid) {
+        void upsertAppSettingsToSupabase(uid, nextSettings, storeRef.current.pinned_playlists);
+      }
     },
-    [updateSlice],
+    [supabaseAuth.user?.id, updateSlice],
   );
 
   const handleSelectInitialMedium = useCallback(
@@ -375,46 +417,58 @@ export default function App() {
     [supabaseAuth.user, updateSlice],
   );
 
-  // Pinned Spotify Playlists
+  // Pinned Spotify Playlists (immediately synced to Supabase app_settings when signed in)
   const handleAddPinnedPlaylist = useCallback(
     (name: string, playlistId: string) => {
-      updateSlice('pinned_playlists', (prev) => {
-        if (prev.some((p) => p.playlistId === playlistId)) return prev;
-        return [
-          ...prev,
-          {
-            id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name: name.trim().slice(0, 80),
-            playlistId,
-            createdAt: new Date().toISOString(),
-          },
-        ];
-      });
+      const prev = storeRef.current.pinned_playlists;
+      if (prev.some((p) => p.playlistId === playlistId)) return;
+      const next = [
+        ...prev,
+        {
+          id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: name.trim().slice(0, 80),
+          playlistId,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      updateSlice('pinned_playlists', () => next);
+      const uid = supabaseAuth.user?.id;
+      if (uid) {
+        void upsertAppSettingsToSupabase(uid, storeRef.current.app_settings, next);
+      }
     },
-    [updateSlice],
+    [supabaseAuth.user?.id, updateSlice],
   );
 
   const handleRemovePinnedPlaylist = useCallback(
     (id: string) => {
-      updateSlice('pinned_playlists', (prev) => prev.filter((p) => p.id !== id));
+      const next = storeRef.current.pinned_playlists.filter((p) => p.id !== id);
+      updateSlice('pinned_playlists', () => next);
+      const uid = supabaseAuth.user?.id;
+      if (uid) {
+        void upsertAppSettingsToSupabase(uid, storeRef.current.app_settings, next);
+      }
     },
-    [updateSlice],
+    [supabaseAuth.user?.id, updateSlice],
   );
 
   const handleReorderPinnedPlaylist = useCallback(
     (id: string, direction: 'up' | 'down') => {
-      updateSlice('pinned_playlists', (prev) => {
-        const idx = prev.findIndex((p) => p.id === id);
-        if (idx === -1) return prev;
-        const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-        if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-        const next = [...prev];
-        const [moved] = next.splice(idx, 1);
-        next.splice(targetIdx, 0, moved);
-        return next;
-      });
+      const prev = storeRef.current.pinned_playlists;
+      const idx = prev.findIndex((p) => p.id === id);
+      if (idx === -1) return;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.length) return;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      updateSlice('pinned_playlists', () => next);
+      const uid = supabaseAuth.user?.id;
+      if (uid) {
+        void upsertAppSettingsToSupabase(uid, storeRef.current.app_settings, next);
+      }
     },
-    [updateSlice],
+    [supabaseAuth.user?.id, updateSlice],
   );
 
   // MCQs & Wiwarana Books Vault / Page Index
@@ -589,10 +643,13 @@ export default function App() {
     continuedOffline,
     manualOpen: authScreenManualOpen,
   });
+  const cloudSettingsLoading =
+    Boolean(supabaseAuth.user) && cloudSettingsHydratedUserId !== supabaseAuth.user?.id;
   const showFirstMediumModal = shouldPromptFirstLoginMedium({
     splashDone,
     authGateOpen: showAuthScreen,
     authLoading: supabaseAuth.configured && supabaseAuth.loading,
+    cloudSettingsLoading,
     hasSelectedMedium: store.app_settings.hasSelectedMedium,
     isAutostart: isAutostart(),
   });

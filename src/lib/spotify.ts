@@ -17,12 +17,28 @@ const SPOTIFY_AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const SPOTIFY_TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const SPOTIFY_API_BASE = 'https://api.spotify.com/v1';
 
-const SPOTIFY_TOKEN_KEY = 'lockin27:v1:spotify_tokens';
-const SPOTIFY_PROFILE_KEY = 'lockin27:v1:spotify_profile';
+export const SPOTIFY_AUTH_KEY_PREFIX = 'lockin_spotify_auth_';
+const LEGACY_SPOTIFY_TOKEN_KEY = 'lockin27:v1:spotify_tokens';
+const LEGACY_SPOTIFY_PROFILE_KEY = 'lockin27:v1:spotify_profile';
 const SPOTIFY_PKCE_KEY = 'lockin27:v1:spotify_pkce';
-const SPOTIFY_LAST_CHECK_KEY = 'lockin27:v1:spotify_last_check';
+const LEGACY_SPOTIFY_LAST_CHECK_KEY = 'lockin27:v1:spotify_last_check';
 export const SPOTIFY_BANNER_DISMISSED_KEY = 'spotifyBannerDismissed';
 const PKCE_TTL_MS = 15 * 60 * 1000;
+
+let activeSpotifyUserId: string | null = null;
+
+export function getSpotifyAuthStorageKey(userId: string | null): string {
+  const clean = typeof userId === 'string' ? userId.trim() : '';
+  return clean ? `${SPOTIFY_AUTH_KEY_PREFIX}${clean}` : `${SPOTIFY_AUTH_KEY_PREFIX}local`;
+}
+
+export function setActiveSpotifyUserId(userId: string | null): void {
+  activeSpotifyUserId = typeof userId === 'string' && userId.trim() ? userId.trim() : null;
+}
+
+export function getActiveSpotifyUserId(): string | null {
+  return activeSpotifyUserId;
+}
 
 const SAFE_PLAYLIST_ID_RE = /^[A-Za-z0-9]{10,40}$/;
 const STRICT_BASE62_PLAYLIST_ID_RE = /^[A-Za-z0-9]{22}$/;
@@ -339,107 +355,180 @@ export function normalizeDevices(raw: unknown): SpotifyDevice[] {
 }
 
 // ============================================================================
-// Local Storage Helpers (Tokens, Profile, Single-Use PKCE Verifier/State)
+// Per-User Scoped Local Storage Helpers (lockin_spotify_auth_${userId})
 // ============================================================================
 
-export function loadSpotifyToken(): SpotifyTokenRecord | null {
+interface ScopedSpotifyAuthRecord {
+  token?: SpotifyTokenRecord | null;
+  profile?: SpotifyProfile | null;
+  lastCheck?: SpotifyCheckDiagnostic | null;
+}
+
+function sanitizeTokenRecord(raw: unknown): SpotifyTokenRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<SpotifyTokenRecord>;
+  if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) return null;
+  if (typeof parsed.expiresAt !== 'number' || !Number.isFinite(parsed.expiresAt)) return null;
+  return {
+    accessToken: parsed.accessToken,
+    refreshToken: typeof parsed.refreshToken === 'string' ? parsed.refreshToken : undefined,
+    expiresAt: parsed.expiresAt,
+    scope: typeof parsed.scope === 'string' ? parsed.scope : undefined,
+    tokenType: typeof parsed.tokenType === 'string' ? parsed.tokenType : 'Bearer',
+  };
+}
+
+function sanitizeProfileRecord(raw: unknown): SpotifyProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<SpotifyProfile>;
+  if (typeof parsed.id !== 'string' || !parsed.id) return null;
+  return {
+    id: parsed.id,
+    displayName:
+      typeof parsed.displayName === 'string' && parsed.displayName
+        ? parsed.displayName
+        : 'Spotify User',
+    product: parsed.product === 'premium' ? 'premium' : 'free',
+  };
+}
+
+function sanitizeDiagnosticRecord(raw: unknown): SpotifyCheckDiagnostic | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<SpotifyCheckDiagnostic>;
+  if (typeof parsed.checkedAt !== 'string') return null;
+  return {
+    status: typeof parsed.status === 'number' ? parsed.status : null,
+    statusText: typeof parsed.statusText === 'string' ? parsed.statusText : null,
+    remoteEnabled: typeof parsed.remoteEnabled === 'boolean' ? parsed.remoteEnabled : null,
+    deviceCount: typeof parsed.deviceCount === 'number' ? parsed.deviceCount : null,
+    errorMessage: typeof parsed.errorMessage === 'string' ? parsed.errorMessage : null,
+    checkedAt: parsed.checkedAt,
+  };
+}
+
+function migrateLegacySpotifyAuthIfPresent(targetKey: string): ScopedSpotifyAuthRecord | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(SPOTIFY_TOKEN_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SpotifyTokenRecord>;
-    if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) return null;
-    if (typeof parsed.expiresAt !== 'number' || !Number.isFinite(parsed.expiresAt)) return null;
-    return {
-      accessToken: parsed.accessToken,
-      refreshToken: typeof parsed.refreshToken === 'string' ? parsed.refreshToken : undefined,
-      expiresAt: parsed.expiresAt,
-      scope: typeof parsed.scope === 'string' ? parsed.scope : undefined,
-      tokenType: typeof parsed.tokenType === 'string' ? parsed.tokenType : 'Bearer',
+    const rawToken = window.localStorage.getItem(LEGACY_SPOTIFY_TOKEN_KEY);
+    const rawProfile = window.localStorage.getItem(LEGACY_SPOTIFY_PROFILE_KEY);
+    const rawCheck = window.localStorage.getItem(LEGACY_SPOTIFY_LAST_CHECK_KEY);
+    if (!rawToken && !rawProfile && !rawCheck) return null;
+
+    const record: ScopedSpotifyAuthRecord = {
+      token: rawToken ? sanitizeTokenRecord(JSON.parse(rawToken)) : null,
+      profile: rawProfile ? sanitizeProfileRecord(JSON.parse(rawProfile)) : null,
+      lastCheck: rawCheck ? sanitizeDiagnosticRecord(JSON.parse(rawCheck)) : null,
     };
+
+    if (record.token || record.profile || record.lastCheck) {
+      window.localStorage.setItem(targetKey, JSON.stringify(record));
+    }
+    window.localStorage.removeItem(LEGACY_SPOTIFY_TOKEN_KEY);
+    window.localStorage.removeItem(LEGACY_SPOTIFY_PROFILE_KEY);
+    window.localStorage.removeItem(LEGACY_SPOTIFY_LAST_CHECK_KEY);
+    return record;
   } catch {
     return null;
   }
 }
 
-function saveSpotifyToken(record: SpotifyTokenRecord): void {
-  if (typeof window === 'undefined') return;
+function readScopedSpotifyAuth(userId: string | null = activeSpotifyUserId): ScopedSpotifyAuthRecord {
+  if (typeof window === 'undefined') return {};
+  const key = getSpotifyAuthStorageKey(userId);
   try {
-    window.localStorage.setItem(SPOTIFY_TOKEN_KEY, JSON.stringify(record));
+    const raw = window.localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ScopedSpotifyAuthRecord>;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          token: sanitizeTokenRecord(parsed.token),
+          profile: sanitizeProfileRecord(parsed.profile),
+          lastCheck: sanitizeDiagnosticRecord(parsed.lastCheck),
+        };
+      }
+    }
+    const migrated = migrateLegacySpotifyAuthIfPresent(key);
+    return migrated ?? {};
   } catch {
-    // Ignore restricted storage
+    return {};
   }
 }
 
-export function loadSpotifyProfile(): SpotifyProfile | null {
-  if (typeof window === 'undefined') return null;
+function writeScopedSpotifyAuth(
+  patch: Partial<ScopedSpotifyAuthRecord>,
+  userId: string | null = activeSpotifyUserId,
+): void {
+  if (typeof window === 'undefined') return;
+  const key = getSpotifyAuthStorageKey(userId);
   try {
-    const raw = window.localStorage.getItem(SPOTIFY_PROFILE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SpotifyProfile>;
-    if (typeof parsed.id !== 'string' || !parsed.id) return null;
-    return {
-      id: parsed.id,
-      displayName: typeof parsed.displayName === 'string' && parsed.displayName ? parsed.displayName : 'Spotify User',
-      product: parsed.product === 'premium' ? 'premium' : 'free',
+    const current = readScopedSpotifyAuth(userId);
+    const next: ScopedSpotifyAuthRecord = {
+      ...current,
+      ...patch,
     };
-  } catch {
-    return null;
-  }
-}
-
-export function saveSpotifyProfile(profile: SpotifyProfile): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(SPOTIFY_PROFILE_KEY, JSON.stringify(profile));
+    window.localStorage.setItem(key, JSON.stringify(next));
   } catch {
     // Ignore restricted storage
   }
 }
 
-export function getStoredSpotifyTier(): SpotifyTier {
-  const token = loadSpotifyToken();
+export function loadSpotifyToken(userId: string | null = activeSpotifyUserId): SpotifyTokenRecord | null {
+  return readScopedSpotifyAuth(userId).token ?? null;
+}
+
+export function saveSpotifyToken(
+  record: SpotifyTokenRecord,
+  userId: string | null = activeSpotifyUserId,
+): void {
+  writeScopedSpotifyAuth({ token: record }, userId);
+}
+
+export function loadSpotifyProfile(userId: string | null = activeSpotifyUserId): SpotifyProfile | null {
+  return readScopedSpotifyAuth(userId).profile ?? null;
+}
+
+export function saveSpotifyProfile(
+  profile: SpotifyProfile,
+  userId: string | null = activeSpotifyUserId,
+): void {
+  writeScopedSpotifyAuth({ profile }, userId);
+}
+
+export function getStoredSpotifyTier(userId: string | null = activeSpotifyUserId): SpotifyTier {
+  const token = loadSpotifyToken(userId);
   if (!token) return 'disconnected';
-  const profile = loadSpotifyProfile();
+  const profile = loadSpotifyProfile(userId);
   return profile?.product === 'free' ? 'free' : 'premium';
 }
 
-export function loadSpotifyDiagnostic(): SpotifyCheckDiagnostic | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(SPOTIFY_LAST_CHECK_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SpotifyCheckDiagnostic>;
-    if (typeof parsed.checkedAt !== 'string') return null;
-    return {
-      status: typeof parsed.status === 'number' ? parsed.status : null,
-      statusText: typeof parsed.statusText === 'string' ? parsed.statusText : null,
-      remoteEnabled: typeof parsed.remoteEnabled === 'boolean' ? parsed.remoteEnabled : null,
-      deviceCount: typeof parsed.deviceCount === 'number' ? parsed.deviceCount : null,
-      errorMessage: typeof parsed.errorMessage === 'string' ? parsed.errorMessage : null,
-      checkedAt: parsed.checkedAt,
-    };
-  } catch {
-    return null;
-  }
+export function loadSpotifyDiagnostic(
+  userId: string | null = activeSpotifyUserId,
+): SpotifyCheckDiagnostic | null {
+  return readScopedSpotifyAuth(userId).lastCheck ?? null;
 }
 
-function saveSpotifyDiagnostic(diag: SpotifyCheckDiagnostic): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(SPOTIFY_LAST_CHECK_KEY, JSON.stringify(diag));
-  } catch {
-    // Ignore restricted storage
-  }
+function saveSpotifyDiagnostic(
+  diag: SpotifyCheckDiagnostic,
+  userId: string | null = activeSpotifyUserId,
+): void {
+  writeScopedSpotifyAuth({ lastCheck: diag }, userId);
 }
 
-export function clearSpotifyAuth(): void {
+/**
+ * Clears Spotify auth ONLY for the active scope when the user explicitly clicks
+ * "Disconnect" in Settings -> Audio & Spotify (or when Spotify revokes the refresh token).
+ * Never called during Supabase signOut().
+ */
+export function clearSpotifyAuth(userId: string | null = activeSpotifyUserId): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(SPOTIFY_TOKEN_KEY);
-    window.localStorage.removeItem(SPOTIFY_PROFILE_KEY);
+    window.localStorage.removeItem(getSpotifyAuthStorageKey(userId));
     window.localStorage.removeItem(SPOTIFY_PKCE_KEY);
-    window.localStorage.removeItem(SPOTIFY_LAST_CHECK_KEY);
+    if (!userId) {
+      window.localStorage.removeItem(LEGACY_SPOTIFY_TOKEN_KEY);
+      window.localStorage.removeItem(LEGACY_SPOTIFY_PROFILE_KEY);
+      window.localStorage.removeItem(LEGACY_SPOTIFY_LAST_CHECK_KEY);
+    }
   } catch {
     // Ignore restricted storage
   }
@@ -605,6 +694,9 @@ export async function exchangeSpotifyCode(
       tokenType: data.token_type || 'Bearer',
     };
     saveSpotifyToken(tokenRecord);
+    if (tokenRecord.refreshToken) {
+      notifyRefreshTokenChange(tokenRecord.refreshToken, activeSpotifyUserId);
+    }
 
     // Run real GET /v1/me + GET /v1/me/player/devices check.
     // Never fabricate or overwrite with a "free" profile when /v1/me fails.
@@ -625,66 +717,86 @@ type RefreshResult =
 
 let inFlightRefresh: Promise<RefreshResult> | null = null;
 
+async function exchangeSpotifyRefreshTokenDirect(
+  refreshToken: string,
+  targetUserId: string | null,
+  clearOnRevoked: boolean,
+): Promise<RefreshResult> {
+  const clientId = getSpotifyClientId();
+  const cleanRefresh = refreshToken.trim();
+  if (!cleanRefresh) {
+    return { ok: false, revoked: false, message: 'No refresh token provided.' };
+  }
+  if (!clientId) {
+    return { ok: false, revoked: false, message: 'Spotify Client ID not configured.' };
+  }
+
+  try {
+    const resp = await fetch(SPOTIFY_TOKEN_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        grant_type: 'refresh_token',
+        refresh_token: cleanRefresh,
+      }),
+    });
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      scope?: string;
+      token_type?: string;
+      error?: string;
+      error_description?: string;
+    };
+
+    if (!resp.ok || !data.access_token) {
+      const revoked = resp.status === 400 || resp.status === 401;
+      if (revoked && clearOnRevoked) {
+        clearSpotifyAuth(targetUserId);
+      }
+      return {
+        ok: false,
+        revoked,
+        status: resp.status,
+        message: extractSpotifyErrorMessage(data, resp.statusText),
+      };
+    }
+
+    const existing = loadSpotifyToken(targetUserId);
+    const nextRefreshToken = data.refresh_token?.trim() || cleanRefresh;
+    const updated: SpotifyTokenRecord = {
+      accessToken: data.access_token,
+      refreshToken: nextRefreshToken,
+      expiresAt: Date.now() + Math.max(60, Number(data.expires_in) || 3600) * 1000,
+      scope: data.scope ?? existing?.scope,
+      tokenType: data.token_type || 'Bearer',
+    };
+    saveSpotifyToken(updated, targetUserId);
+    if (data.refresh_token && data.refresh_token.trim()) {
+      notifyRefreshTokenChange(nextRefreshToken, targetUserId);
+    }
+    return { ok: true, token: updated };
+  } catch {
+    return { ok: false, revoked: false, message: 'Network error refreshing token.' };
+  }
+}
+
 async function refreshSpotifyAccessTokenDetailed(): Promise<RefreshResult> {
   if (inFlightRefresh) return inFlightRefresh;
 
   inFlightRefresh = (async (): Promise<RefreshResult> => {
-    const clientId = getSpotifyClientId();
-    const current = loadSpotifyToken();
+    const targetUserId = activeSpotifyUserId;
+    const current = loadSpotifyToken(targetUserId);
     if (!current?.refreshToken) {
       return { ok: false, revoked: false, message: 'No refresh token stored.' };
     }
-    if (!clientId) {
-      return { ok: false, revoked: false, message: 'Spotify Client ID not configured.' };
-    }
-
     try {
-      const resp = await fetch(SPOTIFY_TOKEN_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          client_id: clientId,
-          grant_type: 'refresh_token',
-          refresh_token: current.refreshToken,
-        }),
-      });
-
-      const data = (await resp.json().catch(() => ({}))) as {
-        access_token?: string;
-        refresh_token?: string;
-        expires_in?: number;
-        scope?: string;
-        token_type?: string;
-        error?: string;
-        error_description?: string;
-      };
-
-      if (!resp.ok || !data.access_token) {
-        const revoked = resp.status === 400 || resp.status === 401;
-        if (revoked) {
-          clearSpotifyAuth();
-        }
-        return {
-          ok: false,
-          revoked,
-          status: resp.status,
-          message: extractSpotifyErrorMessage(data, resp.statusText),
-        };
-      }
-
-      const updated: SpotifyTokenRecord = {
-        accessToken: data.access_token,
-        refreshToken: data.refresh_token ?? current.refreshToken,
-        expiresAt: Date.now() + Math.max(60, Number(data.expires_in) || 3600) * 1000,
-        scope: data.scope ?? current.scope,
-        tokenType: data.token_type || 'Bearer',
-      };
-      saveSpotifyToken(updated);
-      return { ok: true, token: updated };
-    } catch {
-      return { ok: false, revoked: false, message: 'Network error refreshing token.' };
+      return await exchangeSpotifyRefreshTokenDirect(current.refreshToken, targetUserId, true);
     } finally {
       inFlightRefresh = null;
     }
@@ -696,6 +808,47 @@ async function refreshSpotifyAccessTokenDetailed(): Promise<RefreshResult> {
 export async function refreshSpotifyAccessToken(): Promise<SpotifyTokenRecord | null> {
   const res = await refreshSpotifyAccessTokenDetailed();
   return res.ok ? res.token : null;
+}
+
+/**
+ * Restores a Spotify session on any device (PC, mobile browser, Capacitor Android APK)
+ * using the user's cloud-synced `app_settings.spotify_refresh_token` via public PKCE
+ * `grant_type=refresh_token` (uses only public `VITE_SPOTIFY_CLIENT_ID`).
+ * - Skips network call if a valid, non-expiring local access token already exists.
+ * - If Spotify rotates the refresh token, automatically emits it so Supabase stays up to date.
+ */
+export async function restoreSpotifyFromCloudRefreshToken(
+  cloudRefreshToken: string,
+  userId: string | null = activeSpotifyUserId,
+): Promise<SpotifyTokenRecord | null> {
+  const cleanCloudToken = cloudRefreshToken.trim();
+  if (!cleanCloudToken) return null;
+
+  const localToken = loadSpotifyToken(userId);
+  if (localToken && !isTokenExpiringSoon(localToken)) {
+    return localToken;
+  }
+
+  // If a different local refresh token exists (e.g., rotated slightly more recently), try it first
+  if (localToken?.refreshToken && localToken.refreshToken !== cleanCloudToken) {
+    const localAttempt = await exchangeSpotifyRefreshTokenDirect(
+      localToken.refreshToken,
+      userId,
+      false,
+    );
+    if (localAttempt.ok) {
+      notifyTierChange(getStoredSpotifyTier(userId));
+      return localAttempt.token;
+    }
+  }
+
+  const cloudAttempt = await exchangeSpotifyRefreshTokenDirect(cleanCloudToken, userId, false);
+  if (!cloudAttempt.ok) {
+    return null;
+  }
+
+  notifyTierChange(getStoredSpotifyTier(userId));
+  return cloudAttempt.token;
 }
 
 async function getValidAccessToken(): Promise<string | null> {
@@ -744,6 +897,20 @@ export function subscribeSpotifyDiagnostic(listener: DiagnosticListener): () => 
 function recordDiagnostic(diag: SpotifyCheckDiagnostic): void {
   saveSpotifyDiagnostic(diag);
   diagnosticListeners.forEach((fn) => fn(diag));
+}
+
+type RefreshTokenListener = (refreshToken: string, userId: string | null) => void;
+const refreshTokenListeners = new Set<RefreshTokenListener>();
+
+export function subscribeSpotifyRefreshToken(listener: RefreshTokenListener): () => void {
+  refreshTokenListeners.add(listener);
+  return () => {
+    refreshTokenListeners.delete(listener);
+  };
+}
+
+function notifyRefreshTokenChange(refreshToken: string, userId: string | null): void {
+  refreshTokenListeners.forEach((fn) => fn(refreshToken, userId));
 }
 
 export function downgradeStoredTierToFree(): void {

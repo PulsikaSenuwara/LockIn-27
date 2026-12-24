@@ -5,8 +5,10 @@ import {
   SPOTIFY_SCOPES,
   buildSpotifyDeepLinks,
   checkSpotifyTierAndDevices,
+  clearSpotifyAuth,
   detectSpotifyTier,
   formatSpotifyDiagnostic,
+  getSpotifyAuthStorageKey,
   getStoredSpotifyTier,
   isPremiumRequiredError,
   isSpotifyPlaybackControlRequest,
@@ -15,16 +17,22 @@ import {
   loadSpotifyBannerDismissed,
   loadSpotifyDiagnostic,
   loadSpotifyProfile,
+  loadSpotifyToken,
   normalizeDevices,
   normalizePlaybackState,
   parseSpotifyPlaylistInput,
+  refreshSpotifyAccessToken,
+  restoreSpotifyFromCloudRefreshToken,
   saveSpotifyBannerDismissed,
   saveSpotifyProfile,
+  saveSpotifyToken,
+  setActiveSpotifyUserId,
   shouldShowSpotifyConnectBanner,
   spotifyNext,
   spotifyPause,
   spotifyPlay,
   spotifySetVolume,
+  subscribeSpotifyRefreshToken,
 } from './spotify';
 
 function createMemoryStorage(): Storage {
@@ -491,6 +499,139 @@ test('Connect Spotify banner shows only when disconnected & undismissed, and per
       saveSpotifyBannerDismissed();
       assert.equal(window.localStorage.getItem(SPOTIFY_BANNER_DISMISSED_KEY), 'true');
       assert.equal(loadSpotifyBannerDismissed(), true);
+    },
+  );
+});
+
+test('Spotify auth is scoped per Supabase user.id, persists across Sign Out -> Sign In, auto-refreshes expired tokens, and only clears on explicit disconnect', async () => {
+  assert.equal(getSpotifyAuthStorageKey('user-123'), 'lockin_spotify_auth_user-123');
+  assert.equal(getSpotifyAuthStorageKey(null), 'lockin_spotify_auth_local');
+
+  let refreshCount = 0;
+  await withMockBrowserEnv(
+    (async (url: string | URL) => {
+      if (String(url).includes('accounts.spotify.com/api/token')) {
+        refreshCount += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: 'fresh-restored-token',
+            refresh_token: 'rotated-refresh-token',
+            expires_in: 3600,
+            token_type: 'Bearer',
+          }),
+          { status: 200, statusText: 'OK' },
+        );
+      }
+      return new Response('', { status: 204 });
+    }) as typeof fetch,
+    async () => {
+      try {
+        // User A connects Spotify
+        setActiveSpotifyUserId('user-A');
+        saveSpotifyToken({
+          accessToken: 'expired-access-token',
+          refreshToken: 'user-A-refresh-token',
+          expiresAt: Date.now() - 10_000, // expired while signed out
+          tokenType: 'Bearer',
+        });
+        saveSpotifyProfile({
+          id: 'sp-a',
+          displayName: 'Pulsika',
+          product: 'premium',
+        });
+        assert.ok(window.localStorage.getItem('lockin_spotify_auth_user-A'));
+        assert.equal(getStoredSpotifyTier(), 'premium');
+
+        // Simulate Supabase Sign Out -> active scope becomes null, user-A's key stays intact!
+        setActiveSpotifyUserId(null);
+        assert.equal(getStoredSpotifyTier(), 'disconnected');
+        assert.ok(window.localStorage.getItem('lockin_spotify_auth_user-A'));
+
+        // Different account User B is isolated and does not inherit User A's Spotify session
+        setActiveSpotifyUserId('user-B');
+        assert.equal(getStoredSpotifyTier(), 'disconnected');
+
+        // Simulate User A signing back in -> session restores immediately & auto-refreshes expired token
+        setActiveSpotifyUserId('user-A');
+        assert.equal(getStoredSpotifyTier(), 'premium');
+        assert.equal(loadSpotifyProfile()?.displayName, 'Pulsika');
+
+        const refreshed = await refreshSpotifyAccessToken();
+        assert.equal(refreshCount, 1);
+        assert.equal(refreshed?.accessToken, 'fresh-restored-token');
+        assert.equal(loadSpotifyToken()?.accessToken, 'fresh-restored-token');
+
+        // Explicit Disconnect clears ONLY User A's scoped Spotify auth
+        clearSpotifyAuth('user-A');
+        assert.equal(window.localStorage.getItem('lockin_spotify_auth_user-A'), null);
+        assert.equal(getStoredSpotifyTier(), 'disconnected');
+      } finally {
+        setActiveSpotifyUserId(null);
+      }
+    },
+  );
+});
+
+test('restoreSpotifyFromCloudRefreshToken exchanges cloud refresh_token on new devices, emits rotated tokens, and skips when local token is valid', async () => {
+  let tokenPostCount = 0;
+  let lastFormBody = '';
+  const emittedRotations: Array<{ token: string; userId: string | null }> = [];
+
+  await withMockBrowserEnv(
+    (async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes('accounts.spotify.com/api/token')) {
+        tokenPostCount += 1;
+        lastFormBody = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({
+            access_token: 'mobile-fresh-access-token',
+            refresh_token: 'mobile-rotated-refresh-token',
+            expires_in: 3600,
+            token_type: 'Bearer',
+          }),
+          { status: 200, statusText: 'OK' },
+        );
+      }
+      return new Response('', { status: 204 });
+    }) as typeof fetch,
+    async () => {
+      const unsub = subscribeSpotifyRefreshToken((token, userId) => {
+        emittedRotations.push({ token, userId });
+      });
+      try {
+        // Brand new device (mobile/APK): local storage is completely empty for user-mobile
+        setActiveSpotifyUserId('user-mobile');
+        assert.equal(getStoredSpotifyTier('user-mobile'), 'disconnected');
+
+        const restored = await restoreSpotifyFromCloudRefreshToken(
+          'pc-cloud-refresh-token',
+          'user-mobile',
+        );
+        assert.ok(restored);
+        assert.equal(tokenPostCount, 1);
+        assert.match(lastFormBody, /grant_type=refresh_token/);
+        assert.match(lastFormBody, /client_id=test-spotify-client-id/);
+        assert.match(lastFormBody, /refresh_token=pc-cloud-refresh-token/);
+        assert.equal(lastFormBody.includes('client_secret'), false);
+
+        assert.equal(restored.accessToken, 'mobile-fresh-access-token');
+        assert.equal(restored.refreshToken, 'mobile-rotated-refresh-token');
+        assert.equal(getStoredSpotifyTier('user-mobile'), 'premium');
+        assert.deepEqual(emittedRotations, [
+          { token: 'mobile-rotated-refresh-token', userId: 'user-mobile' },
+        ]);
+
+        // Subsequent call while local access token is still valid -> skips network call
+        const cached = await restoreSpotifyFromCloudRefreshToken(
+          'mobile-rotated-refresh-token',
+          'user-mobile',
+        );
+        assert.equal(tokenPostCount, 1);
+        assert.equal(cached?.accessToken, 'mobile-fresh-access-token');
+      } finally {
+        unsub();
+        setActiveSpotifyUserId(null);
+      }
     },
   );
 });

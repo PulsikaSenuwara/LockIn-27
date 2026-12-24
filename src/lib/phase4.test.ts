@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAppSettingsUpsertPayload,
   buildWiwaranaStoragePath,
+  extractRemoteAppSettings,
+  extractRemoteSpotifyRefreshToken,
   isSafeStoragePath,
   mergeLocalAndRemoteStore,
   sha256Hex,
 } from './supabase';
-import { createEmptyStoreState } from './storage';
+import { DEFAULT_APP_SETTINGS, createEmptyStoreState } from './storage';
 import {
   buildWidgetSummaryPayload,
   extractWidgetToken,
@@ -21,6 +24,7 @@ import {
   type LockInWidgetConfig,
   type StorageLike,
 } from './widgetBridge';
+import { DEFAULT_APK_DOWNLOAD_URL, resolveApkDownloadUrl } from './installApp';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -262,4 +266,82 @@ test('ensureNativeWidgetTokenProvisioned fails silently when offline or when Sup
   });
   assert.equal(retryRes.status, 'provisioned');
   assert.equal(getSyncedWidgetTokenUserId(storage), 'user-offline');
+});
+
+test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_medium, home_cards, pinned_playlists, and spotify_auto_sync across devices', () => {
+  const remote = extractRemoteAppSettings(
+    {
+      topic_medium: 'si',
+      exam_date: '2027-08-12',
+      bg_mode: 'galaxy',
+      sweep_tint: 'blue',
+      cursor_ship: true,
+      home_cards: { workedHours: true, heatmap: false, todos: true },
+      spotify_auto_sync: true,
+    },
+    DEFAULT_APP_SETTINGS,
+  );
+
+  assert.ok(remote);
+  assert.equal(remote.topicMedium, 'si');
+  assert.equal(remote.hasSelectedMedium, true);
+  assert.equal(remote.examDate, '2027-08-12');
+  assert.equal(remote.bgMode, 'galaxy');
+  assert.equal(remote.sweepTint, 'blue');
+  assert.equal(remote.cursorShip, true);
+  assert.deepEqual(remote.homeCards, { workedHours: true, heatmap: false, todos: true });
+  assert.equal(remote.spotifyAutoSync, true);
+
+  const playlists = [
+    {
+      id: 'pl-1',
+      name: 'Deep Focus',
+      playlistId: '37i9dQZF1DX8Uebhn9wzrS',
+      createdAt: '2026-12-24T00:00:00Z',
+    },
+  ];
+  const fullPayload = buildAppSettingsUpsertPayload(
+    'user-1',
+    { ...DEFAULT_APP_SETTINGS, ...remote },
+    playlists,
+    true,
+  );
+  assert.equal(fullPayload.user_id, 'user-1');
+  assert.equal(fullPayload.topic_medium, 'si');
+  assert.equal(fullPayload.spotify_auto_sync, true);
+  assert.deepEqual(fullPayload.home_cards, { workedHours: true, heatmap: false, todos: true });
+  assert.deepEqual(fullPayload.pinned_playlists, playlists);
+
+  const fallbackPayload = buildAppSettingsUpsertPayload(
+    'user-1',
+    { ...DEFAULT_APP_SETTINGS, ...remote },
+    playlists,
+    false,
+  );
+  assert.equal(fallbackPayload.topic_medium, 'si');
+  assert.equal('home_cards' in fallbackPayload, false);
+  assert.equal('spotify_auto_sync' in fallbackPayload, false);
+  // Normal settings upserts must NEVER overwrite spotify_refresh_token
+  assert.equal('spotify_refresh_token' in fullPayload, false);
+  assert.equal('spotify_refresh_token' in fallbackPayload, false);
+
+  assert.equal(
+    extractRemoteSpotifyRefreshToken({ spotify_refresh_token: '  sp_refresh_abc  ' }),
+    'sp_refresh_abc',
+  );
+  assert.equal(extractRemoteSpotifyRefreshToken({ spotify_refresh_token: '' }), null);
+  assert.equal(extractRemoteSpotifyRefreshToken(null), null);
+});
+
+test('resolveApkDownloadUrl defaults to GitHub latest release, supports VITE_APK_DOWNLOAD_URL override, and rejects unsafe schemes', () => {
+  assert.equal(
+    resolveApkDownloadUrl(),
+    DEFAULT_APK_DOWNLOAD_URL,
+  );
+  assert.equal(
+    resolveApkDownloadUrl('https://cdn.example.com/releases/LockIn27-v2.apk'),
+    'https://cdn.example.com/releases/LockIn27-v2.apk',
+  );
+  assert.equal(resolveApkDownloadUrl('javascript:alert(1)'), DEFAULT_APK_DOWNLOAD_URL);
+  assert.equal(resolveApkDownloadUrl('http://insecure.example/app.apk'), DEFAULT_APK_DOWNLOAD_URL);
 });

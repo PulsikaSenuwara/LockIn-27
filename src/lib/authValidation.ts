@@ -26,18 +26,20 @@ export interface FirstLoginMediumInput {
   splashDone: boolean;
   authGateOpen: boolean;
   authLoading: boolean;
+  cloudSettingsLoading?: boolean;
   hasSelectedMedium: boolean;
   isAutostart: boolean;
 }
 
 /**
  * Determines whether to show the one-time topicMedium (English / Sinhala) picker.
- * Ensures it never overlaps the splash screen or AuthScreen, and triggers right after
- * first sign-in (or local first visit) if topicMedium has not been selected yet.
+ * Ensures it never overlaps the splash screen or AuthScreen, and waits until the
+ * authenticated user's cloud app_settings row finishes loading from Supabase so
+ * returning users never see a modal flash or re-prompt on Sign Out -> Sign In.
  */
 export function shouldPromptFirstLoginMedium(input: FirstLoginMediumInput): boolean {
   if (!input.splashDone) return false;
-  if (input.authLoading || input.authGateOpen) return false;
+  if (input.authLoading || input.authGateOpen || input.cloudSettingsLoading) return false;
   if (input.isAutostart) return false;
   return !input.hasSelectedMedium;
 }

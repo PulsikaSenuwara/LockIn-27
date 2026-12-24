@@ -110,6 +110,19 @@ test('shouldPromptFirstLoginMedium waits until splash and AuthScreen are dismiss
       splashDone: true,
       authGateOpen: false,
       authLoading: false,
+      cloudSettingsLoading: true,
+      hasSelectedMedium: false,
+      isAutostart: false,
+    }),
+    false,
+  );
+
+  assert.equal(
+    shouldPromptFirstLoginMedium({
+      splashDone: true,
+      authGateOpen: false,
+      authLoading: false,
+      cloudSettingsLoading: false,
       hasSelectedMedium: true,
       isAutostart: false,
     }),
