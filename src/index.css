@@ -118,6 +118,66 @@
   transform: scale(0.985);
 }
 
+/* Sleek monochrome volume range slider (4px track, crisp 10px solid white circular thumb) */
+.obsidian-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.16);
+  outline: none;
+  cursor: pointer;
+}
+
+.obsidian-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+.obsidian-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 0;
+  margin-top: -3px;
+  box-shadow: 0 0 0 1px rgba(10, 10, 12, 0.45);
+  transition: transform var(--duration-micro) var(--ease-out-lockin);
+}
+
+.obsidian-range:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+.obsidian-range::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.obsidian-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.obsidian-range::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 0;
+  box-shadow: 0 0 0 1px rgba(10, 10, 12, 0.45);
+  transition: transform var(--duration-micro) var(--ease-out-lockin);
+}
+
+.obsidian-range:hover::-moz-range-thumb {
+  transform: scale(1.15);
+}
+
 /* GPU-only (transform + opacity) radial liquid-lens warp animations synced to 520ms DURATION_SWEEP */
 @keyframes radial-lens-ring {
   0% {

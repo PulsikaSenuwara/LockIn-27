@@ -21,6 +21,7 @@ const SPOTIFY_TOKEN_KEY = 'lockin27:v1:spotify_tokens';
 const SPOTIFY_PROFILE_KEY = 'lockin27:v1:spotify_profile';
 const SPOTIFY_PKCE_KEY = 'lockin27:v1:spotify_pkce';
 const SPOTIFY_LAST_CHECK_KEY = 'lockin27:v1:spotify_last_check';
+export const SPOTIFY_BANNER_DISMISSED_KEY = 'spotifyBannerDismissed';
 const PKCE_TTL_MS = 15 * 60 * 1000;
 
 const SAFE_PLAYLIST_ID_RE = /^[A-Za-z0-9]{10,40}$/;
@@ -442,6 +443,28 @@ export function clearSpotifyAuth(): void {
   } catch {
     // Ignore restricted storage
   }
+}
+
+export function loadSpotifyBannerDismissed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(SPOTIFY_BANNER_DISMISSED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSpotifyBannerDismissed(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SPOTIFY_BANNER_DISMISSED_KEY, 'true');
+  } catch {
+    // Ignore restricted storage
+  }
+}
+
+export function shouldShowSpotifyConnectBanner(tier: SpotifyTier, dismissed: boolean): boolean {
+  return tier === 'disconnected' && !dismissed;
 }
 
 // ============================================================================

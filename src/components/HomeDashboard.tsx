@@ -1,10 +1,22 @@
-import { ArrowUpRight, Settings, SlidersHorizontal } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowUpRight, Music2, Settings, SlidersHorizontal, X } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import { WorkedHoursChart } from './WorkedHoursChart';
 import { ConsistencyHeatmapCard } from './ConsistencyHeatmapCard';
 import { TodoListCard } from './TodoListCard';
 import { SUBJECT_LIST } from '../data/syllabus';
-import type { HomeCardsConfig, StudySession, SubjectId, TodoItem } from '../types/lockin';
+import {
+  loadSpotifyBannerDismissed,
+  saveSpotifyBannerDismissed,
+  shouldShowSpotifyConnectBanner,
+} from '../lib/spotify';
+import type {
+  HomeCardsConfig,
+  SpotifyTier,
+  StudySession,
+  SubjectId,
+  TodoItem,
+} from '../types/lockin';
 import {
   formatMinutesHuman,
   getColomboDisplayStamp,
@@ -16,6 +28,9 @@ interface HomeDashboardProps {
   homeCards: HomeCardsConfig;
   sessions: readonly StudySession[];
   todos: readonly TodoItem[];
+  spotifyTier: SpotifyTier;
+  spotifyConnecting: boolean;
+  onConnectSpotify: () => void;
   onAddTodo: (text: string) => void;
   onToggleTodo: (id: string) => void;
   onDeleteTodo: (id: string) => void;
@@ -29,6 +44,9 @@ export function HomeDashboard({
   homeCards,
   sessions,
   todos,
+  spotifyTier,
+  spotifyConnecting,
+  onConnectSpotify,
   onAddTodo,
   onToggleTodo,
   onDeleteTodo,
@@ -36,8 +54,17 @@ export function HomeDashboard({
   onOpenSettings,
   onOpenCustomize,
 }: HomeDashboardProps) {
+  const [spotifyBannerDismissed, setSpotifyBannerDismissed] = useState<boolean>(() =>
+    loadSpotifyBannerDismissed(),
+  );
   const daysLeft = getDaysUntilExam(examDate);
   const colomboStamp = getColomboDisplayStamp();
+  const showSpotifyBanner = shouldShowSpotifyConnectBanner(spotifyTier, spotifyBannerDismissed);
+
+  const handleDismissSpotifyBanner = () => {
+    saveSpotifyBannerDismissed();
+    setSpotifyBannerDismissed(true);
+  };
 
   const subjectMinutes = (subject: SubjectId) =>
     sessions
@@ -87,6 +114,41 @@ export function HomeDashboard({
           </button>
         </div>
       </header>
+
+      {/* Subtle dismissible Connect Spotify banner (only when disconnected & not dismissed) */}
+      {showSpotifyBanner && (
+        <div
+          role="region"
+          aria-label="Connect Spotify"
+          data-testid="home-spotify-banner"
+          className="obsidian-glass mx-auto mt-5 flex w-full max-w-3xl items-center justify-between gap-3 rounded-2xl border border-white/10 px-4 py-2.5 sm:rounded-full"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Music2 className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" aria-hidden="true" />
+            <p className="truncate text-xs text-[#D4D4D8]">
+              Control Spotify directly inside Study Mode — connect your account.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={spotifyConnecting}
+              onClick={onConnectSpotify}
+              className="inline-flex h-7 items-center justify-center rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C] whitespace-nowrap transition-colors duration-[180ms] hover:bg-[#E4E4E7] disabled:opacity-50"
+            >
+              {spotifyConnecting ? 'Connecting…' : 'Connect'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDismissSpotifyBanner}
+              aria-label="Dismiss Spotify banner"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#71717A] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 1. Giant Bare 2027 A/L Exam Countdown (rolling odometer, no box) */}
       <section

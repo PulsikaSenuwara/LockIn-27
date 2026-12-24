@@ -669,6 +669,16 @@ export default function App() {
                 sessions={store.study_sessions}
                 todos={store.todos}
                 homeCards={store.app_settings.homeCards}
+                spotifyTier={spotify.tier}
+                spotifyConnecting={spotify.connecting}
+                onConnectSpotify={() => {
+                  if (spotify.configured) {
+                    void spotify.connect();
+                  } else {
+                    setSettingsFocusSection(null);
+                    setSettingsOpen(true);
+                  }
+                }}
                 onAddTodo={handleAddTodo}
                 onToggleTodo={handleToggleTodo}
                 onDeleteTodo={handleDeleteTodo}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SPOTIFY_BANNER_DISMISSED_KEY,
   SPOTIFY_SCOPES,
   buildSpotifyDeepLinks,
   checkSpotifyTierAndDevices,
@@ -11,12 +12,15 @@ import {
   isSpotifyPlaybackControlRequest,
   isTokenExpiringSoon,
   isTrustedOAuthOrigin,
+  loadSpotifyBannerDismissed,
   loadSpotifyDiagnostic,
   loadSpotifyProfile,
   normalizeDevices,
   normalizePlaybackState,
   parseSpotifyPlaylistInput,
+  saveSpotifyBannerDismissed,
   saveSpotifyProfile,
+  shouldShowSpotifyConnectBanner,
   spotifyNext,
   spotifyPause,
   spotifyPlay,
@@ -473,3 +477,21 @@ test('isTrustedOAuthOrigin strictly checks exact origin equality', () => {
   assert.equal(isTrustedOAuthOrigin('https://evil.run.app', 'https://app.run.app'), false);
   assert.equal(isTrustedOAuthOrigin('', 'https://app.run.app'), false);
 });
+
+test('Connect Spotify banner shows only when disconnected & undismissed, and persists spotifyBannerDismissed', async () => {
+  assert.equal(shouldShowSpotifyConnectBanner('disconnected', false), true);
+  assert.equal(shouldShowSpotifyConnectBanner('disconnected', true), false);
+  assert.equal(shouldShowSpotifyConnectBanner('premium', false), false);
+  assert.equal(shouldShowSpotifyConnectBanner('free', false), false);
+
+  await withMockBrowserEnv(
+    (async () => new Response('', { status: 204 })) as typeof fetch,
+    async () => {
+      assert.equal(loadSpotifyBannerDismissed(), false);
+      saveSpotifyBannerDismissed();
+      assert.equal(window.localStorage.getItem(SPOTIFY_BANNER_DISMISSED_KEY), 'true');
+      assert.equal(loadSpotifyBannerDismissed(), true);
+    },
+  );
+});
+

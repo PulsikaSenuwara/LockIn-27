@@ -333,14 +333,17 @@ export function StudyAudioPill({
     deepLinkCleanupRef.current = launchSpotifyPlaylistDeepLink(playlist.playlistId);
   };
 
+  const ambientPct = Math.round(((ambientVolume - 0.05) / 0.95) * 100);
+  const spotifyVolPct = isMuted ? 0 : spotifyVolume;
+
   return (
-    <div ref={pillContainerRef} className="relative max-w-full">
+    <div ref={pillContainerRef} className="relative mx-auto w-fit max-w-full">
       {/* Popover: Active Devices (Spotify Premium only) */}
       {activePopover === 'devices' && isPremium && (
         <div
           role="dialog"
           aria-label="Spotify Connect devices"
-          className="obsidian-glass-interactive absolute bottom-full left-0 z-40 mb-2.5 w-64 rounded-2xl p-2.5"
+          className="obsidian-glass absolute bottom-full right-0 z-40 mb-2.5 w-64 rounded-2xl p-2.5"
         >
           <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-[#A1A1AA]">
             Spotify Connect Devices
@@ -386,7 +389,7 @@ export function StudyAudioPill({
         <div
           role="dialog"
           aria-label="Pinned Spotify playlists"
-          className="obsidian-glass-interactive absolute bottom-full left-0 z-40 mb-2.5 w-64 rounded-2xl p-2.5"
+          className="obsidian-glass absolute bottom-full right-0 z-40 mb-2.5 w-64 rounded-2xl p-2.5"
         >
           <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-[#A1A1AA]">
             {isPremium ? 'Play on Spotify' : 'Open in Spotify App'}
@@ -418,16 +421,16 @@ export function StudyAudioPill({
         </div>
       )}
 
-      {/* Single-Row Monochrome Audio Pill */}
+      {/* Sleek Single-Row Monochrome Audio Pill on Desktop/Tablet; Balanced 2-Row Rounded-2xl Stack on <640px */}
       <div
         data-testid="study-audio-pill"
-        className="obsidian-glass-interactive flex flex-wrap items-center gap-2 rounded-full px-2.5 py-1.5"
+        className="obsidian-glass mx-auto flex w-fit max-w-full flex-col items-stretch gap-2.5 rounded-2xl px-3.5 py-2.5 sm:flex-row sm:flex-nowrap sm:items-center sm:gap-3 sm:rounded-full sm:py-2"
       >
-        {/* Source Toggle: Ambient | Spotify */}
+        {/* Left: Compact Ambient | Spotify Segmented Toggle */}
         <div
           role="radiogroup"
           aria-label="Study audio source"
-          className="flex items-center rounded-full border border-white/10 bg-white/[0.03] p-0.5"
+          className="flex w-fit shrink-0 items-center self-center rounded-full border border-white/10 bg-white/[0.03] p-0.5 sm:self-auto"
         >
           {(['ambient', 'spotify'] as const).map((src) => {
             const active = audioSource === src;
@@ -456,16 +459,17 @@ export function StudyAudioPill({
           })}
         </div>
 
-        <span className="hidden h-4 w-px bg-white/12 sm:inline-block" aria-hidden="true" />
+        {/* Subtle 1px Vertical Divider (Desktop/Tablet) */}
+        <span className="hidden h-5 w-px shrink-0 bg-white/10 sm:block" aria-hidden="true" />
 
         {audioSource === 'ambient' ? (
           /* Offline Web Audio Ambient Controls */
-          <>
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:flex-nowrap sm:gap-2.5">
             <button
               type="button"
               onClick={onToggleMute}
               aria-label={isMuted ? 'Unmute ambient audio (M)' : 'Mute ambient audio (M)'}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
             >
               {isMuted || ambientPreset === 'off' ? (
                 <VolumeX className="h-3.5 w-3.5" />
@@ -474,7 +478,11 @@ export function StudyAudioPill({
               )}
             </button>
 
-            <div className="flex items-center gap-0.5" role="group" aria-label="Ambient soundscape">
+            <div
+              className="flex items-center gap-0.5"
+              role="group"
+              aria-label="Ambient soundscape"
+            >
               {AMBIENT_OPTIONS.map((opt) => {
                 const active = ambientPreset === opt.value;
                 return (
@@ -513,187 +521,198 @@ export function StudyAudioPill({
                 value={ambientVolume}
                 onChange={(e) => onUpdateAmbient(ambientPreset, Number(e.target.value))}
                 aria-label="Ambient audio volume"
-                className="h-1 w-14 cursor-pointer accent-white"
+                style={{
+                  background: `linear-gradient(to right, rgba(255,255,255,0.85) ${ambientPct}%, rgba(255,255,255,0.16) ${ambientPct}%)`,
+                }}
+                className="obsidian-range h-1 w-16 shrink-0"
               />
-            )}
-          </>
-        ) : isPremium ? (
-          /* Spotify Premium Connect Remote */
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Compact Now Playing */}
-            <div className="flex items-center gap-2">
-              {playback?.albumArtUrl ? (
-                <img
-                  src={playback.albumArtUrl}
-                  alt=""
-                  className={`h-7 w-7 rounded-full border border-white/15 object-cover ${
-                    spotifyMonochromeArt ? 'grayscale contrast-110' : ''
-                  }`}
-                />
-              ) : (
-                <span className="flex h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#A1A1AA]">
-                  <Disc3 className="h-3.5 w-3.5" />
-                </span>
-              )}
-              <div className="max-w-[136px] text-left leading-tight">
-                <p className="truncate text-xs font-medium text-white">
-                  {statusNotice ?? (playback ? playback.trackName : 'Spotify Ready')}
-                </p>
-                <p className="truncate text-[10px] text-[#A1A1AA]">
-                  {playback
-                    ? playback.artistName
-                    : 'Play from your Spotify app'}
-                </p>
-              </div>
-            </div>
-
-            {/* Playback Transport */}
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => void handleTrackStep('prev')}
-                aria-label="Previous track"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
-              >
-                <SkipBack className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleTogglePlayPause()}
-                aria-label={playback?.isPlaying ? 'Pause Spotify' : 'Play Spotify'}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
-              >
-                {playback?.isPlaying ? (
-                  <Pause className="h-3.5 w-3.5 fill-current" />
-                ) : (
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleTrackStep('next')}
-                aria-label="Next track"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
-              >
-                <SkipForward className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Mute & Volume */}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onToggleMute}
-                aria-label={isMuted ? 'Unmute Spotify (M)' : 'Mute Spotify (M)'}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
-              >
-                {isMuted || spotifyVolume === 0 ? (
-                  <VolumeX className="h-3.5 w-3.5" />
-                ) : (
-                  <Volume2 className="h-3.5 w-3.5 text-white" />
-                )}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={isMuted ? 0 : spotifyVolume}
-                onChange={(e) => handleSpotifyVolumeChange(Number(e.target.value))}
-                aria-label="Spotify playback volume"
-                className="hidden h-1 w-14 cursor-pointer accent-white sm:block"
-              />
-            </div>
-
-            {/* Device Picker + Pinned Playlists Popovers */}
-            <button
-              type="button"
-              onClick={() => void handleOpenDevices()}
-              aria-label="Choose Spotify Connect device"
-              aria-expanded={activePopover === 'devices'}
-              className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors duration-[180ms] ${
-                activePopover === 'devices'
-                  ? 'bg-white text-[#0A0A0C]'
-                  : 'text-[#A1A1AA] hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <MonitorSpeaker className="h-3.5 w-3.5" />
-            </button>
-
-            {pinnedPlaylists.length > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setActivePopover((prev) => (prev === 'playlists' ? null : 'playlists'))
-                }
-                aria-label="Pinned Spotify playlists"
-                aria-expanded={activePopover === 'playlists'}
-                className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors duration-[180ms] ${
-                  activePopover === 'playlists'
-                    ? 'bg-white text-[#0A0A0C]'
-                    : 'text-[#A1A1AA] hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <ListMusic className="h-3.5 w-3.5" />
-                <span>Playlists</span>
-              </button>
             )}
           </div>
-        ) : (
-          /* Spotify Free (read-only Now Playing + Deep-Link Launchers) OR Disconnected Deep Links */
-          <div className="flex flex-wrap items-center gap-2">
-            {isSpotifyConnected && playback && (
-              <div className="flex items-center gap-2 pr-1">
-                {playback.albumArtUrl ? (
+        ) : isPremium ? (
+          /* Spotify Premium Connect Remote — Single Row on Desktop/Tablet, Clean 2-Row on <640px */
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-nowrap sm:items-center sm:gap-3">
+            {/* Track Info: Thumbnail + Stacked Title/Artist */}
+            <div className="flex min-w-0 items-center justify-between gap-3 sm:justify-start">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {playback?.albumArtUrl ? (
                   <img
                     src={playback.albumArtUrl}
                     alt=""
-                    className={`h-6 w-6 rounded-full border border-white/15 object-cover ${
+                    className={`h-8 w-8 shrink-0 rounded-full border border-white/15 object-cover ${
                       spotifyMonochromeArt ? 'grayscale contrast-110' : ''
                     }`}
                   />
                 ) : (
-                  <Disc3 className="h-3.5 w-3.5 text-[#A1A1AA]" />
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#A1A1AA]">
+                    <Disc3 className="h-4 w-4" />
+                  </span>
                 )}
-                <span className="max-w-[140px] truncate text-xs text-white">
-                  {playback.trackName}
-                  <span className="text-[#A1A1AA]"> · {playback.artistName}</span>
-                </span>
+                <div className="min-w-0 max-w-[160px] text-left leading-tight">
+                  <p className="truncate text-xs font-medium text-white">
+                    {statusNotice ?? (playback ? playback.trackName : 'Spotify Ready')}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] text-[#A1A1AA]">
+                    {playback ? playback.artistName : 'Open Spotify app'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Tight Transport Controls */}
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void handleTrackStep('prev')}
+                  aria-label="Previous track"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTogglePlayPause()}
+                  aria-label={playback?.isPlaying ? 'Pause Spotify' : 'Play Spotify'}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+                >
+                  {playback?.isPlaying ? (
+                    <Pause className="h-3.5 w-3.5 fill-current" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 translate-x-[0.5px] fill-current" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTrackStep('next')}
+                  aria-label="Next track"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Right Controls: Volume + Device + Playlists */}
+            <div className="flex shrink-0 items-center justify-between gap-2.5 border-t border-white/[0.08] pt-2 sm:border-t-0 sm:pt-0">
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  aria-label={isMuted ? 'Unmute Spotify (M)' : 'Mute Spotify (M)'}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
+                >
+                  {isMuted || spotifyVolume === 0 ? (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5 text-white" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={spotifyVolPct}
+                  onChange={(e) => handleSpotifyVolumeChange(Number(e.target.value))}
+                  aria-label="Spotify playback volume"
+                  style={{
+                    background: `linear-gradient(to right, rgba(255,255,255,0.85) ${spotifyVolPct}%, rgba(255,255,255,0.16) ${spotifyVolPct}%)`,
+                  }}
+                  className="obsidian-range h-1 w-16 shrink-0"
+                />
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void handleOpenDevices()}
+                  aria-label="Choose Spotify Connect device"
+                  aria-expanded={activePopover === 'devices'}
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors duration-[180ms] ${
+                    activePopover === 'devices'
+                      ? 'bg-white text-[#0A0A0C]'
+                      : 'text-[#A1A1AA] hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <MonitorSpeaker className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActivePopover((prev) => (prev === 'playlists' ? null : 'playlists'))
+                  }
+                  aria-label="Pinned Spotify playlists"
+                  aria-expanded={activePopover === 'playlists'}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium whitespace-nowrap transition-colors duration-[180ms] ${
+                    activePopover === 'playlists'
+                      ? 'bg-white text-[#0A0A0C]'
+                      : 'text-[#A1A1AA] hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <ListMusic className="h-3.5 w-3.5 shrink-0" />
+                  <span>Playlists</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Spotify Free (read-only Now Playing + Deep-Link Launchers) OR Disconnected Deep Links */
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:flex-nowrap sm:justify-start">
+            {isSpotifyConnected && playback && (
+              <div className="flex min-w-0 items-center gap-2 pr-1">
+                {playback.albumArtUrl ? (
+                  <img
+                    src={playback.albumArtUrl}
+                    alt=""
+                    className={`h-8 w-8 shrink-0 rounded-full border border-white/15 object-cover ${
+                      spotifyMonochromeArt ? 'grayscale contrast-110' : ''
+                    }`}
+                  />
+                ) : (
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#A1A1AA]">
+                    <Disc3 className="h-4 w-4" />
+                  </span>
+                )}
+                <div className="min-w-0 max-w-[160px] text-left leading-tight">
+                  <p className="truncate text-xs font-medium text-white">{playback.trackName}</p>
+                  <p className="mt-0.5 truncate text-[11px] text-[#A1A1AA]">
+                    {playback.artistName}
+                  </p>
+                </div>
               </div>
             )}
 
             {pinnedPlaylists.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1">
-                {pinnedPlaylists.slice(0, 3).map((pl) => (
+              <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
+                {pinnedPlaylists.slice(0, 2).map((pl) => (
                   <button
                     key={pl.id}
                     type="button"
                     onClick={() => void handleLaunchPlaylist(pl)}
-                    className="inline-flex h-7 max-w-[130px] items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                    className="inline-flex h-7 max-w-[130px] shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] whitespace-nowrap transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
                   >
                     <span className="truncate">{pl.name}</span>
                     <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[#A1A1AA]" />
                   </button>
                 ))}
-                {pinnedPlaylists.length > 3 && (
+                {pinnedPlaylists.length > 2 && (
                   <button
                     type="button"
                     onClick={() =>
                       setActivePopover((prev) => (prev === 'playlists' ? null : 'playlists'))
                     }
                     aria-label="More pinned playlists"
-                    className="inline-flex h-7 items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 text-[11px] text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 text-[11px] text-[#A1A1AA] whitespace-nowrap transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
                   >
                     <ListMusic className="h-3 w-3" />
-                    <span>+{pinnedPlaylists.length - 3}</span>
+                    <span>+{pinnedPlaylists.length - 2}</span>
                   </button>
                 )}
               </div>
             ) : (
-              <span className="px-1.5 text-xs text-[#A1A1AA]">
+              <span className="whitespace-nowrap px-1 text-xs text-[#A1A1AA]">
                 {isSpotifyConnected
                   ? 'Free tier · Pin playlists in Settings'
-                  : 'Pin study playlists in Settings'}
+                  : 'Connect Spotify or pin playlists in Settings'}
               </span>
             )}
           </div>

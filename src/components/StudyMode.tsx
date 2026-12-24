@@ -615,30 +615,32 @@ export function StudyMode({
         )}
       </div>
 
-      {/* Bottom bar: Compact Monochrome Audio Pill (Spotify | Ambient) + SlideToConfirm Finish Session */}
+      {/* Bottom bar: Compact Single-Row Monochrome Audio Pill + SlideToConfirm Finish Session */}
       <div
-        className={`mx-auto flex w-full max-w-4xl flex-col items-center justify-between gap-4 transition-opacity duration-[280ms] md:flex-row ${secondaryOpacity}`}
+        className={`mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-4 transition-opacity duration-[280ms] lg:flex-row ${secondaryOpacity}`}
       >
-        <StudyAudioPill
-          audioSource={audioSource}
-          onChangeAudioSource={onChangeAudioSource}
-          ambientPreset={ambientPreset}
-          ambientVolume={ambientVolume}
-          onUpdateAmbient={onUpdateAmbient}
-          isMuted={isMuted}
-          onToggleMute={() => setIsMuted((m) => !m)}
-          onUnmute={() => setIsMuted(false)}
-          spotifyTier={spotifyTier}
-          spotifyAutoSync={spotifyAutoSync}
-          spotifyMonochromeArt={spotifyMonochromeArt}
-          pinnedPlaylists={pinnedPlaylists}
-          isTimerRunning={isRunning && phase === 'work'}
-          sessionEndingSignal={sessionEndingSignal}
-          onPopoverOpenChange={setAudioPopoverOpen}
-        />
+        <div className="w-full max-w-full lg:w-auto">
+          <StudyAudioPill
+            audioSource={audioSource}
+            onChangeAudioSource={onChangeAudioSource}
+            ambientPreset={ambientPreset}
+            ambientVolume={ambientVolume}
+            onUpdateAmbient={onUpdateAmbient}
+            isMuted={isMuted}
+            onToggleMute={() => setIsMuted((m) => !m)}
+            onUnmute={() => setIsMuted(false)}
+            spotifyTier={spotifyTier}
+            spotifyAutoSync={spotifyAutoSync}
+            spotifyMonochromeArt={spotifyMonochromeArt}
+            pinnedPlaylists={pinnedPlaylists}
+            isTimerRunning={isRunning && phase === 'work'}
+            sessionEndingSignal={sessionEndingSignal}
+            onPopoverOpenChange={setAudioPopoverOpen}
+          />
+        </div>
 
         {/* Lightweight monochrome SlideToConfirm for Finish Session */}
-        <div ref={finishAnchorRef} className="w-full max-w-[290px]">
+        <div ref={finishAnchorRef} className="w-full max-w-[280px] shrink-0">
           <SlideToConfirm
             successLabel="Session Logged"
             aria-label="Slide to finish and log study session"
