@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
+import { Analytics } from '@vercel/analytics/react';
 import { MonochromeBackdrop } from './components/MonochromeBackdrop';
 import { MonochromeGalaxyBackdrop } from './components/MonochromeGalaxyBackdrop';
 import { CursorSpaceship } from './components/CursorSpaceship';
@@ -886,6 +887,7 @@ export default function App() {
             </div>
           )}
         </div>
+      <Analytics />
     </MotionConfig>
   );
 }
