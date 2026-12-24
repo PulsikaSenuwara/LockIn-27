@@ -75,7 +75,7 @@ jobs:
       - name: Generate Android launcher icons from assets/icon.png
         run: |
           if [ -f "assets/icon.png" ]; then
-            npm install --no-save --legacy-peer-deps @capacitor/assets
+            npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android @capacitor/assets
             npx capacitor-assets generate --android --iconBackgroundColor '#0A0A0C' --splashBackgroundColor '#0A0A0C'
           fi
           
