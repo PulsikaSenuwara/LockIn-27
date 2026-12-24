@@ -140,7 +140,7 @@ jobs:
               if (!appGradle.includes("jvmTarget")) {
                 appGradle = appGradle.replace(
                   /android\s*\{/,
-                  "android {\n    kotlinOptions {\n        jvmTarget = \"17\"\n    }"
+                  "android {\n    kotlinOptions {\n        jvmTarget = \"21\"\n    }"
                 );
               }
               fs.writeFileSync(appGradlePath, appGradle);
