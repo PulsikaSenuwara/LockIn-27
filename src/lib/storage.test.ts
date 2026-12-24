@@ -169,8 +169,59 @@ test('parseAndValidateBackupJson safely hydrates v1 backup payloads missing Phas
     assert.deepEqual(parsed.state.resources, []);
     assert.deepEqual(parsed.state.books_vault, []);
     assert.deepEqual(parsed.state.books_page_index, []);
+    assert.deepEqual(parsed.state.pinned_playlists, []);
     assert.equal(parsed.state.app_settings.sweepTint, 'monochrome');
     assert.equal(parsed.state.app_settings.bgMode, 'fluid');
     assert.equal(parsed.state.app_settings.cursorShip, false);
+    assert.equal(parsed.state.app_settings.audioSource, 'ambient');
+    assert.equal(parsed.state.app_settings.spotifyAutoSync, false);
+    assert.equal(parsed.state.app_settings.spotifyMonochromeArt, true);
+  }
+});
+
+test('hydrateStoreState and backup round-trip preserve valid pinned_playlists and strip unsafe IDs', () => {
+  const hydrated = hydrateStoreState({
+    pinned_playlists: [
+      { id: 'p1', name: 'Deep Bio Focus', playlistId: '37i9dQZF1DX8Uebhn9wzrS', createdAt: '2026-12-24T00:00:00.000Z' },
+      { id: 'p2', name: 'Duplicate ID', playlistId: '37i9dQZF1DX8Uebhn9wzrS', createdAt: '2026-12-24T00:00:00.000Z' },
+      { id: 'p3', name: 'Bad Scheme', playlistId: 'javascript:alert(1)', createdAt: '2026-12-24T00:00:00.000Z' },
+    ],
+    app_settings: {
+      audioSource: 'spotify',
+      spotifyAutoSync: true,
+      spotifyMonochromeArt: false,
+    },
+  });
+
+  assert.equal(hydrated.pinned_playlists.length, 1);
+  assert.equal(hydrated.pinned_playlists[0].name, 'Deep Bio Focus');
+  assert.equal(hydrated.app_settings.audioSource, 'spotify');
+  assert.equal(hydrated.app_settings.spotifyAutoSync, true);
+  assert.equal(hydrated.app_settings.spotifyMonochromeArt, false);
+
+  const backupJson = JSON.stringify({
+    version: 3,
+    exportedAt: '2026-12-24T00:00:00.000Z',
+    study_sessions: [],
+    todos: [],
+    unit_statuses: {},
+    mcq_questions: [],
+    mcq_attempts: [],
+    past_paper_logs: [],
+    mistakes: [],
+    resources: [],
+    books_vault: [],
+    books_page_index: [],
+    pinned_playlists: hydrated.pinned_playlists,
+    app_settings: hydrated.app_settings,
+  });
+
+  const roundTrip = parseAndValidateBackupJson(backupJson);
+  assert.equal(roundTrip.valid, true);
+  if (roundTrip.valid) {
+    assert.equal(roundTrip.state.pinned_playlists.length, 1);
+    assert.equal(roundTrip.state.pinned_playlists[0].playlistId, '37i9dQZF1DX8Uebhn9wzrS');
+    assert.equal(roundTrip.state.app_settings.audioSource, 'spotify');
+    assert.equal(roundTrip.state.app_settings.spotifyAutoSync, true);
   }
 });

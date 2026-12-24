@@ -1,20 +1,44 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Download, Smartphone, Upload, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Download,
+  ExternalLink,
+  Music2,
+  Plus,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { MonochromeTabs } from './MonochromeTabs';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import type { UseSpotifyAuthResult } from '../hooks/useSpotify';
 import {
   BACKDROP_VARIANTS,
   MODAL_VARIANTS,
   TRANSITION_PANEL,
 } from '../lib/motion';
-import type { AppSettings, BackgroundMode, SweepTint, TopicMedium } from '../types/lockin';
+import { launchSpotifyPlaylistDeepLink, parseSpotifyPlaylistInput } from '../lib/spotify';
+import type {
+  AppSettings,
+  BackgroundMode,
+  PinnedPlaylist,
+  SweepTint,
+  TopicMedium,
+} from '../types/lockin';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
+  pinnedPlaylists: PinnedPlaylist[];
+  spotify: UseSpotifyAuthResult;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onAddPinnedPlaylist: (name: string, playlistId: string) => void;
+  onRemovePinnedPlaylist: (id: string) => void;
+  onReorderPinnedPlaylist: (id: string, direction: 'up' | 'down') => void;
   onExportJson: () => void;
   onImportJson: (rawJson: string) => { valid: boolean; error?: string };
 }
@@ -22,15 +46,31 @@ interface SettingsModalProps {
 export function SettingsModal({
   open,
   settings,
+  pinnedPlaylists,
+  spotify,
   onClose,
   onUpdateSettings,
+  onAddPinnedPlaylist,
+  onRemovePinnedPlaylist,
+  onReorderPinnedPlaylist,
   onExportJson,
   onImportJson,
 }: SettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const deepLinkCleanupRef = useRef<(() => void) | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const [showIosGuide, setShowIosGuide] = useState(false);
+  const [playlistName, setPlaylistName] = useState('');
+  const [playlistInput, setPlaylistInput] = useState('');
+  const [playlistError, setPlaylistError] = useState<string | null>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+
+  useEffect(() => {
+    return () => {
+      deepLinkCleanupRef.current?.();
+      deepLinkCleanupRef.current = null;
+    };
+  }, []);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -46,6 +86,37 @@ export function SettingsModal({
     };
     reader.readAsText(file);
   };
+
+  const handleAddPlaylistSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanedName = playlistName.trim();
+    const parsedId = parseSpotifyPlaylistInput(playlistInput);
+    if (!cleanedName) {
+      setPlaylistError('Enter a short playlist label.');
+      return;
+    }
+    if (!parsedId) {
+      setPlaylistError(
+        'Enter a valid Spotify playlist URL (open.spotify.com/playlist/...), URI (spotify:playlist:...), or 22-character ID.',
+      );
+      return;
+    }
+    if (pinnedPlaylists.some((p) => p.playlistId === parsedId)) {
+      setPlaylistError('This playlist is already pinned.');
+      return;
+    }
+    onAddPinnedPlaylist(cleanedName, parsedId);
+    setPlaylistName('');
+    setPlaylistInput('');
+    setPlaylistError(null);
+  };
+
+  const tierLabel =
+    spotify.tier === 'premium'
+      ? 'Premium'
+      : spotify.tier === 'free'
+        ? 'Free'
+        : 'Not connected';
 
   return (
     <AnimatePresence>
@@ -196,12 +267,243 @@ export function SettingsModal({
                 />
               </div>
 
-              {/* 4. Export / Import JSON backup */}
+              {/* 5. Audio & Spotify */}
+              <div
+                data-testid="settings-spotify-section"
+                className="border-t border-white/[0.08] pt-5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Music2 className="h-4 w-4 text-[#A1A1AA]" />
+                    <p className="text-sm font-medium text-white">Audio &amp; Spotify</p>
+                  </div>
+                  <span
+                    data-testid="spotify-tier-badge"
+                    className={`inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium ${
+                      spotify.tier === 'premium'
+                        ? 'border-white/30 bg-white/12 text-white'
+                        : spotify.tier === 'free'
+                          ? 'border-white/15 bg-white/[0.05] text-[#D4D4D8]'
+                          : 'border-white/10 bg-white/[0.03] text-[#A1A1AA]'
+                    }`}
+                  >
+                    {tierLabel}
+                  </span>
+                </div>
+
+                {!spotify.configured ? (
+                  <p className="mt-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-xs leading-relaxed text-[#A1A1AA]">
+                    Spotify Client ID not configured yet — offline ambient &amp; deep-link launchers
+                    still work.
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-xs text-[#A1A1AA]">
+                        {spotify.tier === 'disconnected'
+                          ? 'Control your installed Spotify app directly from Study Mode.'
+                          : spotify.profile?.displayName
+                            ? `Connected as ${spotify.profile.displayName}`
+                            : 'Connected via Spotify PKCE'}
+                      </p>
+                      {spotify.tier === 'disconnected' ? (
+                        <button
+                          type="button"
+                          disabled={spotify.connecting}
+                          onClick={() => void spotify.connect()}
+                          className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl bg-white px-3.5 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7] disabled:opacity-50"
+                        >
+                          {spotify.connecting ? 'Connecting…' : 'Connect Spotify'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={spotify.disconnect}
+                          className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/[0.05] px-3.5 text-xs font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                        >
+                          Disconnect
+                        </button>
+                      )}
+                    </div>
+
+                    {spotify.error && (
+                      <p role="alert" className="text-xs text-[#D4D4D8]">
+                        {spotify.error}
+                      </p>
+                    )}
+
+                    {/* Premium-only Auto-sync with Study Timer */}
+                    {spotify.tier === 'premium' && (
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <div>
+                          <p className="text-xs font-medium text-white">
+                            Auto-sync with Study Timer
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
+                            Pause/resume Spotify with your focus timer.
+                          </p>
+                        </div>
+                        <MonochromeTabs
+                          aria-label="Auto-sync playback with Study Timer"
+                          value={settings.spotifyAutoSync ? 'on' : 'off'}
+                          onValueChange={(v) =>
+                            onUpdateSettings({ spotifyAutoSync: v === 'on' })
+                          }
+                          size="sm"
+                          options={[
+                            { value: 'off', label: 'Off' },
+                            { value: 'on', label: 'On' },
+                          ]}
+                        />
+                      </div>
+                    )}
+
+                    {/* Optional desaturated monochrome art toggle when connected */}
+                    {spotify.tier !== 'disconnected' && (
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <div>
+                          <p className="text-xs font-medium text-white">Album Art Style</p>
+                          <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
+                            Keep Study Mode pure monochrome or muted color.
+                          </p>
+                        </div>
+                        <MonochromeTabs
+                          aria-label="Spotify album art style"
+                          value={settings.spotifyMonochromeArt ? 'mono' : 'color'}
+                          onValueChange={(v) =>
+                            onUpdateSettings({ spotifyMonochromeArt: v === 'mono' })
+                          }
+                          size="sm"
+                          options={[
+                            { value: 'mono', label: 'Mono' },
+                            { value: 'color', label: 'Color' },
+                          ]}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Pinned Study Playlists Manager */}
+                <div className="mt-4">
+                  <p className="text-xs font-medium text-white">Pinned Study Playlists</p>
+                  <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
+                    Launch in one tap from Study Mode (remote play on Premium, app deep link on
+                    Free).
+                  </p>
+
+                  <form onSubmit={handleAddPlaylistSubmit} className="mt-2.5 space-y-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        value={playlistName}
+                        onChange={(e) => {
+                          setPlaylistName(e.target.value);
+                          if (playlistError) setPlaylistError(null);
+                        }}
+                        placeholder="Playlist name"
+                        aria-label="Pinned playlist name"
+                        maxLength={80}
+                        className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-white placeholder:text-[#52525B] transition-colors duration-[180ms] focus:border-white/30 focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={playlistInput}
+                        onChange={(e) => {
+                          setPlaylistInput(e.target.value);
+                          if (playlistError) setPlaylistError(null);
+                        }}
+                        placeholder="open.spotify.com/playlist/... or URI"
+                        aria-label="Spotify playlist URL, URI, or ID"
+                        className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-white placeholder:text-[#52525B] transition-colors duration-[180ms] focus:border-white/30 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white transition-colors duration-[180ms] hover:bg-white/16"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Pin Playlist</span>
+                    </button>
+                  </form>
+
+                  {playlistError && (
+                    <p role="alert" className="mt-2 text-[11px] text-[#D4D4D8]">
+                      {playlistError}
+                    </p>
+                  )}
+
+                  {pinnedPlaylists.length === 0 ? (
+                    <p className="mt-2.5 rounded-xl border border-dashed border-white/10 px-3 py-2.5 text-[11px] leading-relaxed text-[#71717A]">
+                      No pinned playlists yet. Paste any Spotify playlist link, URI, or ID above.
+                    </p>
+                  ) : (
+                    <ul className="mt-2.5 space-y-1.5" aria-label="Pinned study playlists">
+                      {pinnedPlaylists.map((pl, index) => (
+                        <li
+                          key={pl.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-medium text-white">{pl.name}</p>
+                            <p className="truncate font-mono text-[10px] text-[#71717A]">
+                              spotify:playlist:{pl.playlistId}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={index === 0}
+                              onClick={() => onReorderPinnedPlaylist(pl.id, 'up')}
+                              aria-label={`Move ${pl.name} up`}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={index === pinnedPlaylists.length - 1}
+                              onClick={() => onReorderPinnedPlaylist(pl.id, 'down')}
+                              aria-label={`Move ${pl.name} down`}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deepLinkCleanupRef.current?.();
+                                deepLinkCleanupRef.current = launchSpotifyPlaylistDeepLink(
+                                  pl.playlistId,
+                                );
+                              }}
+                              aria-label={`Open ${pl.name} in Spotify`}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRemovePinnedPlaylist(pl.id)}
+                              aria-label={`Remove ${pl.name}`}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+
+              {/* 6. Export / Import JSON backup */}
               <div className="border-t border-white/[0.08] pt-5">
                 <p className="text-sm font-medium text-white">Local Data Backup</p>
                 <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                  Export or restore sessions, tasks, syllabus states, MCQs, logs, resources, and
-                  Wiwarana page mappings as JSON.
+                  Export or restore sessions, tasks, syllabus states, MCQs, logs, resources,
+                  Wiwarana mappings, pinned playlists, and audio preferences as JSON.
                 </p>
 
                 <div className="mt-3 grid grid-cols-2 gap-2.5">

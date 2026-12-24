@@ -8,6 +8,10 @@ export type StudyPresetId = 'stopwatch' | 'pomo25' | 'pomo50' | 'mcq2h' | 'essay
 
 export type AmbientPresetId = 'off' | 'rain' | 'brown' | 'hum';
 
+export type AudioSourceMode = 'ambient' | 'spotify';
+
+export type SpotifyTier = 'premium' | 'free' | 'disconnected';
+
 export type SweepTint = 'monochrome' | 'blue';
 
 export type BackgroundMode = 'fluid' | 'galaxy';
@@ -15,6 +19,51 @@ export type BackgroundMode = 'fluid' | 'galaxy';
 export type ErrorTag = 'Concept Gap' | 'Silly Mistake' | 'Time Pressure' | 'Calculation';
 
 export type McqOptionNumber = 1 | 2 | 3 | 4 | 5;
+
+export interface PinnedPlaylist {
+  id: string;
+  name: string;
+  /** Validated Spotify base62 playlist ID (e.g. 22-char ID) */
+  playlistId: string;
+  createdAt: string;
+}
+
+export interface SpotifyTokenRecord {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt: number;
+  scope?: string;
+  tokenType: string;
+}
+
+export interface SpotifyProfile {
+  id: string;
+  displayName: string;
+  product: 'premium' | 'free';
+}
+
+export interface SpotifyDevice {
+  id: string;
+  name: string;
+  type: string;
+  isActive: boolean;
+  isRestricted: boolean;
+  volumePercent: number | null;
+}
+
+export interface SpotifyPlaybackState {
+  isPlaying: boolean;
+  trackId: string | null;
+  trackName: string;
+  artistName: string;
+  albumName: string;
+  albumArtUrl: string | null;
+  progressMs: number;
+  durationMs: number;
+  deviceId: string | null;
+  deviceName: string | null;
+  volumePercent: number | null;
+}
 
 export interface SyllabusUnit {
   id: string;
@@ -154,6 +203,12 @@ export interface AppSettings {
   examDate: string;
   ambientPreset: AmbientPresetId;
   ambientVolume: number;
+  /** Preferred Study Mode audio source */
+  audioSource: AudioSourceMode;
+  /** Spotify Premium only: auto-pause/resume Spotify with Study Mode timer */
+  spotifyAutoSync: boolean;
+  /** Render Spotify album art desaturated monochrome inside Study Mode pill */
+  spotifyMonochromeArt: boolean;
   /** Full-screen sweepPage transition tint: defaults to monochrome */
   sweepTint: SweepTint;
   /** Ambient background mode: defaults to fluid monochrome shader */
@@ -163,7 +218,7 @@ export interface AppSettings {
 }
 
 export interface LockInBackupPayload {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   exportedAt: string;
   study_sessions: StudySession[];
   todos: TodoItem[];
@@ -175,6 +230,7 @@ export interface LockInBackupPayload {
   resources?: ResourceLink[];
   books_vault?: BookVaultEntry[];
   books_page_index?: BookPageIndexEntry[];
+  pinned_playlists?: PinnedPlaylist[];
   app_settings: AppSettings;
 }
 
@@ -189,5 +245,6 @@ export interface LockInStoreState {
   resources: ResourceLink[];
   books_vault: BookVaultEntry[];
   books_page_index: BookPageIndexEntry[];
+  pinned_playlists: PinnedPlaylist[];
   app_settings: AppSettings;
 }

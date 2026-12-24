@@ -377,9 +377,14 @@ export function validateBackupPayload(
       return { valid: false, error: `Missing or invalid "${key}" array in backup.` };
     }
   }
-  // Phase 2 optional-on-legacy-v1 arrays — if present, must be arrays
-  const phase2ArrayKeys = ['resources', 'books_vault', 'books_page_index'] as const;
-  for (const key of phase2ArrayKeys) {
+  // Phase 2/3 optional-on-legacy-v1 arrays — if present, must be arrays
+  const optionalArrayKeys = [
+    'resources',
+    'books_vault',
+    'books_page_index',
+    'pinned_playlists',
+  ] as const;
+  for (const key of optionalArrayKeys) {
     if (obj[key] !== undefined && !Array.isArray(obj[key])) {
       return { valid: false, error: `Invalid "${key}" array in backup.` };
     }

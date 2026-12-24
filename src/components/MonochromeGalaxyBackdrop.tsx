@@ -15,12 +15,15 @@ interface MonochromeGalaxyBackdropProps {
   sweeping?: boolean;
 }
 
+const FRAME_INTERVAL_MS = 50; // ~20fps cap for ultra-low WebRender GPU cost
+const IDLE_STOP_DELAY_MS = 1200; // Pause rAF completely once pointer is idle & parallax settles
+
 /**
  * Lightweight full-screen HTML5 2D <canvas> monochrome deep-space galaxy over #0A0A0C.
- * - Fixed 140 slowly drifting silver/white stars mutated strictly in place (zero per-frame allocations)
- * - 2 faint charcoal radial nebula dust clouds rendered as static CSS layers (zero per-frame CanvasGradient allocations)
- * - Capped DPR (<= 1.25) and 30fps starfield cadence to keep GPU/RAM minimal
- * - Actively cancels requestAnimationFrame during Study Mode, view sweeps, and hidden tabs
+ * - Strictly capped at DPR = 1 and ~20fps
+ * - Pauses requestAnimationFrame completely whenever the mouse is idle, tab is hidden,
+ *   Study Mode is active, or a radial view sweep is running (0% idle GPU)
+ * - 2 faint charcoal radial nebula clouds rendered as static CSS gradients (zero CanvasGradient allocations)
  */
 export function MonochromeGalaxyBackdrop({
   paused,
@@ -62,37 +65,17 @@ export function MonochromeGalaxyBackdrop({
 
     let width = window.innerWidth;
     let height = window.innerHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 1.25);
-
-    const resize = () => {
-      if (!ctx) return;
-      width = window.innerWidth;
-      height = window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 1.25);
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
 
     const targetParallax: ParallaxState = { x: 0, y: 0 };
     const currentParallax: ParallaxState = { x: 0, y: 0 };
 
-    const handlePointerMove = (e: PointerEvent) => {
-      if (!finePointer || e.pointerType === 'touch') return;
-      if (width <= 0 || height <= 0) return;
-      targetParallax.x = (e.clientX / width - 0.5) * 2;
-      targetParallax.y = (e.clientY / height - 0.5) * 2;
-    };
-
-    const handlePointerLeave = () => {
-      targetParallax.x = 0;
-      targetParallax.y = 0;
-    };
+    let raf = 0;
+    let lastDraw = performance.now();
+    let lastPointerActivityAt = 0;
 
     const renderFrame = () => {
       ctx.clearRect(0, 0, width, height);
 
-      // Fixed 140 monochrome silver/white stars with subtle depth parallax & twinkle
       for (let i = 0; i < stars.length; i += 1) {
         const s = stars[i];
         const pxOffset = -currentParallax.x * (18 * s.depth);
@@ -116,8 +99,79 @@ export function MonochromeGalaxyBackdrop({
       ctx.globalAlpha = 1;
     };
 
+    const resize = () => {
+      if (!ctx) return;
+      width = window.innerWidth;
+      height = window.innerHeight;
+      // Strict DPR = 1 cap to avoid WebRender 4x retina backing-store overhead
+      canvas.width = Math.max(1, Math.floor(width));
+      canvas.height = Math.max(1, Math.floor(height));
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      renderFrame();
+    };
+
+    const tick = (now: number) => {
+      raf = 0;
+      if (pausedRef.current || sweepingRef.current || document.hidden) {
+        return;
+      }
+
+      const elapsedMs = now - lastDraw;
+      if (elapsedMs >= FRAME_INTERVAL_MS) {
+        const dtSec = Math.min(Math.max(elapsedMs / 1000, 0.001), 0.08);
+        lastDraw = now;
+
+        stepGalaxyStars(stars, dtSec);
+        if (finePointer) {
+          stepParallaxInPlace(currentParallax, targetParallax, dtSec);
+        }
+        renderFrame();
+      }
+
+      // Stop rAF completely once mouse has been idle and parallax has settled (0% idle GPU)
+      const pointerRecentlyActive = now - lastPointerActivityAt < IDLE_STOP_DELAY_MS;
+      const parallaxSettled =
+        Math.abs(targetParallax.x - currentParallax.x) < 0.004 &&
+        Math.abs(targetParallax.y - currentParallax.y) < 0.004;
+
+      if (pointerRecentlyActive || !parallaxSettled) {
+        raf = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const wakeLoop = () => {
+      if (reducedMotion || pausedRef.current || sweepingRef.current || document.hidden || raf) {
+        return;
+      }
+      lastDraw = performance.now();
+      raf = window.requestAnimationFrame(tick);
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!finePointer || e.pointerType === 'touch') return;
+      if (width <= 0 || height <= 0) return;
+      targetParallax.x = (e.clientX / width - 0.5) * 2;
+      targetParallax.y = (e.clientY / height - 0.5) * 2;
+      lastPointerActivityAt = performance.now();
+      wakeLoop();
+    };
+
+    const handlePointerLeave = () => {
+      targetParallax.x = 0;
+      targetParallax.y = 0;
+      lastPointerActivityAt = performance.now();
+      wakeLoop();
+    };
+
+    const syncLoop = () => {
+      const blocked = pausedRef.current || sweepingRef.current || document.hidden || reducedMotion;
+      if (blocked && raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+
     resize();
-    renderFrame();
 
     window.addEventListener('resize', resize);
     if (finePointer && !reducedMotion) {
@@ -125,44 +179,8 @@ export function MonochromeGalaxyBackdrop({
       window.addEventListener('pointerleave', handlePointerLeave);
     }
 
-    let raf = 0;
-    let lastDraw = performance.now();
-
-    const tick = (now: number) => {
-      if (pausedRef.current || sweepingRef.current || document.hidden) {
-        raf = 0;
-        return;
-      }
-      raf = window.requestAnimationFrame(tick);
-
-      // Throttle subtle star drift to ~30fps to cut GPU fill work in half
-      const elapsedMs = now - lastDraw;
-      if (elapsedMs < 33) return;
-      const dtSec = Math.min(Math.max(elapsedMs / 1000, 0.001), 0.06);
-      lastDraw = now;
-
-      stepGalaxyStars(stars, dtSec);
-      if (finePointer) {
-        stepParallaxInPlace(currentParallax, targetParallax, dtSec);
-      }
-      renderFrame();
-    };
-
-    const syncLoop = () => {
-      if (reducedMotion) return;
-      const shouldRun = !pausedRef.current && !sweepingRef.current && !document.hidden;
-      if (shouldRun && !raf) {
-        lastDraw = performance.now();
-        raf = window.requestAnimationFrame(tick);
-      } else if (!shouldRun && raf) {
-        window.cancelAnimationFrame(raf);
-        raf = 0;
-      }
-    };
-
     syncLoopRef.current = syncLoop;
     document.addEventListener('visibilitychange', syncLoop);
-    syncLoop();
 
     return () => {
       syncLoopRef.current = null;
@@ -196,7 +214,6 @@ export function MonochromeGalaxyBackdrop({
         data-testid="monochrome-galaxy-canvas"
         className="block h-full w-full"
       />
-      {/* Subtle monochrome vignette so foreground obsidian cards & typography stay razor sharp */}
       <div
         className="absolute inset-0"
         style={{

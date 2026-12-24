@@ -12,6 +12,7 @@ import { PastPaperRunner } from './components/PastPaperRunner';
 import { FirstLoginMediumModal } from './components/FirstLoginMediumModal';
 import { SettingsModal } from './components/SettingsModal';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import { useSpotifyAuth } from './hooks/useSpotify';
 import {
   applySweepTintCssVars,
   navigateWithSweep as runUnifiedSweep,
@@ -29,6 +30,7 @@ import { getColomboDateKey } from './lib/time';
 import type {
   AmbientPresetId,
   AppSettings,
+  AudioSourceMode,
   ErrorTag,
   LockInStoreState,
   McqAttempt,
@@ -69,6 +71,7 @@ export default function App() {
   const isTransitioningRef = useRef(false);
   const revealSeqRef = useRef(0);
   const isOnline = useOnlineStatus();
+  const spotify = useSpotifyAuth();
 
   // Keep dark monochrome root attributes locked & subscribe to global sweep active state
   useEffect(() => {
@@ -310,6 +313,48 @@ export default function App() {
   const handleDeleteResource = useCallback(
     (id: string) => {
       updateSlice('resources', (prev) => prev.filter((r) => r.id !== id));
+    },
+    [updateSlice],
+  );
+
+  // Pinned Spotify Playlists
+  const handleAddPinnedPlaylist = useCallback(
+    (name: string, playlistId: string) => {
+      updateSlice('pinned_playlists', (prev) => {
+        if (prev.some((p) => p.playlistId === playlistId)) return prev;
+        return [
+          ...prev,
+          {
+            id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: name.trim().slice(0, 80),
+            playlistId,
+            createdAt: new Date().toISOString(),
+          },
+        ];
+      });
+    },
+    [updateSlice],
+  );
+
+  const handleRemovePinnedPlaylist = useCallback(
+    (id: string) => {
+      updateSlice('pinned_playlists', (prev) => prev.filter((p) => p.id !== id));
+    },
+    [updateSlice],
+  );
+
+  const handleReorderPinnedPlaylist = useCallback(
+    (id: string, direction: 'up' | 'down') => {
+      updateSlice('pinned_playlists', (prev) => {
+        const idx = prev.findIndex((p) => p.id === id);
+        if (idx === -1) return prev;
+        const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+        if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(idx, 1);
+        next.splice(targetIdx, 0, moved);
+        return next;
+      });
     },
     [updateSlice],
   );
@@ -585,11 +630,19 @@ export default function App() {
                 subject={route.subject}
                 initialUnitId={route.unitId}
                 topicMedium={store.app_settings.topicMedium}
+                audioSource={store.app_settings.audioSource}
+                onChangeAudioSource={(source: AudioSourceMode) =>
+                  handleUpdateSettings({ audioSource: source })
+                }
                 ambientPreset={store.app_settings.ambientPreset}
                 ambientVolume={store.app_settings.ambientVolume}
                 onUpdateAmbient={(preset: AmbientPresetId, volume: number) =>
                   handleUpdateSettings({ ambientPreset: preset, ambientVolume: volume })
                 }
+                spotifyTier={spotify.tier}
+                spotifyAutoSync={store.app_settings.spotifyAutoSync}
+                spotifyMonochromeArt={store.app_settings.spotifyMonochromeArt}
+                pinnedPlaylists={store.pinned_playlists}
                 onQuickNote={(text, unitId) =>
                   handleAddMistake({
                     subject: route.subject,
@@ -640,8 +693,13 @@ export default function App() {
           <SettingsModal
             open={settingsOpen}
             settings={store.app_settings}
+            pinnedPlaylists={store.pinned_playlists}
+            spotify={spotify}
             onClose={() => setSettingsOpen(false)}
             onUpdateSettings={handleUpdateSettings}
+            onAddPinnedPlaylist={handleAddPinnedPlaylist}
+            onRemovePinnedPlaylist={handleRemovePinnedPlaylist}
+            onReorderPinnedPlaylist={handleReorderPinnedPlaylist}
             onExportJson={handleExportJson}
             onImportJson={handleImportJson}
           />

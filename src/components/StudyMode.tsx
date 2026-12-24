@@ -8,17 +8,15 @@ import {
   Play,
   SkipForward,
   StickyNote,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import { SlideToConfirm } from './SlideToConfirm';
 import { MonochromeTabs } from './MonochromeTabs';
 import { RollingNumber } from './RollingNumber';
+import { StudyAudioPill } from './StudyAudioPill';
 import {
   BACKDROP_VARIANTS,
   MODAL_VARIANTS,
-  SPRING_UI,
   TRANSITION_PANEL,
 } from '../lib/motion';
 import { SUBJECT_MAP, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
@@ -26,6 +24,9 @@ import { ambientAudio } from '../lib/ambientAudio';
 import { formatTimerClock, getColomboDateKey } from '../lib/time';
 import type {
   AmbientPresetId,
+  AudioSourceMode,
+  PinnedPlaylist,
+  SpotifyTier,
   StudyPresetId,
   StudySession,
   SubjectId,
@@ -36,9 +37,15 @@ interface StudyModeProps {
   subject: SubjectId;
   initialUnitId: string | null;
   topicMedium: TopicMedium;
+  audioSource: AudioSourceMode;
+  onChangeAudioSource: (source: AudioSourceMode) => void;
   ambientPreset: AmbientPresetId;
   ambientVolume: number;
   onUpdateAmbient: (preset: AmbientPresetId, volume: number) => void;
+  spotifyTier: SpotifyTier;
+  spotifyAutoSync: boolean;
+  spotifyMonochromeArt: boolean;
+  pinnedPlaylists: PinnedPlaylist[];
   onQuickNote: (noteText: string, unitId: string | null) => void;
   onFinishSession: (session: StudySession | null, sourceEl: Element | null) => void;
   onExitDiscard: (sourceEl: Element | null) => void;
@@ -55,20 +62,19 @@ const PRESET_CONFIG: Record<
   essay3h: { label: '3h Essay', workSeconds: 180 * 60, breakSeconds: 0 },
 };
 
-const AMBIENT_OPTIONS: readonly { value: AmbientPresetId; label: string }[] = [
-  { value: 'off', label: 'Silent' },
-  { value: 'rain', label: 'Soft Rain' },
-  { value: 'brown', label: 'Brown Noise' },
-  { value: 'hum', label: 'Quiet Hum' },
-];
-
 export function StudyMode({
   subject,
   initialUnitId,
   topicMedium,
+  audioSource,
+  onChangeAudioSource,
   ambientPreset,
   ambientVolume,
   onUpdateAmbient,
+  spotifyTier,
+  spotifyAutoSync,
+  spotifyMonochromeArt,
+  pinnedPlaylists,
   onQuickNote,
   onFinishSession,
   onExitDiscard,
@@ -86,6 +92,8 @@ export function StudyMode({
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [idleFaded, setIdleFaded] = useState(false);
+  const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
+  const [sessionEndingSignal, setSessionEndingSignal] = useState(0);
 
   const [showQuickLog, setShowQuickLog] = useState(false);
   const [quickNoteDraft, setQuickNoteDraft] = useState('');
@@ -204,12 +212,12 @@ export function StudyMode({
     };
   }, [isRunning]);
 
-  // Offline Web Audio ambient sync
+  // Offline Web Audio ambient sync (pauses cleanly when switched to Spotify source)
   useEffect(() => {
     ambientAudio.setVolume(ambientVolume);
-    ambientAudio.setMuted(isMuted);
-    ambientAudio.setPreset(ambientPreset);
-  }, [ambientPreset, ambientVolume, isMuted]);
+    ambientAudio.setMuted(isMuted || audioSource !== 'ambient');
+    ambientAudio.setPreset(audioSource === 'ambient' ? ambientPreset : 'off');
+  }, [ambientPreset, ambientVolume, audioSource, isMuted]);
 
   useEffect(() => {
     return () => {
@@ -233,14 +241,20 @@ export function StudyMode({
       window.clearTimeout(idleTimerRef.current);
       idleTimerRef.current = null;
     }
-    if (isRunning && !editingIntention && !showQuickLog && !showExitPrompt) {
+    if (
+      isRunning &&
+      !editingIntention &&
+      !showQuickLog &&
+      !showExitPrompt &&
+      !audioPopoverOpen
+    ) {
       idleTimerRef.current = window.setTimeout(() => {
         idleTimerRef.current = null;
         idleFadedRef.current = true;
         setIdleFaded(true);
       }, 5000);
     }
-  }, [isRunning, editingIntention, showQuickLog, showExitPrompt]);
+  }, [audioPopoverOpen, editingIntention, isRunning, showExitPrompt, showQuickLog]);
 
   useEffect(() => {
     resetIdleFade();
@@ -280,6 +294,7 @@ export function StudyMode({
   const handleCommitSession = useCallback(
     (sourceEl: Element | null) => {
       ambientAudio.stopAll();
+      setSessionEndingSignal((n) => n + 1);
       setIsRunning(false);
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
@@ -600,68 +615,27 @@ export function StudyMode({
         )}
       </div>
 
-      {/* Bottom bar: Offline Ambient Audio Pill + Monochrome GlassSlideToConfirm Finish Session */}
+      {/* Bottom bar: Compact Monochrome Audio Pill (Spotify | Ambient) + SlideToConfirm Finish Session */}
       <div
-        className={`mx-auto flex w-full max-w-3xl flex-col items-center justify-between gap-4 transition-opacity duration-[280ms] md:flex-row ${secondaryOpacity}`}
+        className={`mx-auto flex w-full max-w-4xl flex-col items-center justify-between gap-4 transition-opacity duration-[280ms] md:flex-row ${secondaryOpacity}`}
       >
-        {/* Built-in Offline Ambient Audio Pill */}
-        <div className="flex flex-wrap items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5">
-          <button
-            type="button"
-            onClick={() => setIsMuted((m) => !m)}
-            aria-label={isMuted ? 'Unmute ambient audio (M)' : 'Mute ambient audio (M)'}
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[#A1A1AA] hover:bg-white/10 hover:text-white"
-          >
-            {isMuted || ambientPreset === 'off' ? (
-              <VolumeX className="h-4 w-4" />
-            ) : (
-              <Volume2 className="h-4 w-4 text-white" />
-            )}
-          </button>
-
-          <div className="flex items-center gap-1" role="group" aria-label="Ambient soundscape">
-            {AMBIENT_OPTIONS.map((opt) => {
-              const active = ambientPreset === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => {
-                    if (isMuted && opt.value !== 'off') setIsMuted(false);
-                    onUpdateAmbient(opt.value, ambientVolume);
-                  }}
-                  aria-pressed={active}
-                  className={`relative h-7 rounded-full px-2.5 text-xs transition-colors duration-[180ms] whitespace-nowrap ${
-                    active ? 'text-[#0A0A0C] font-semibold' : 'text-[#A1A1AA] hover:text-white'
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="study-ambient-active-pill"
-                      transition={SPRING_UI}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 rounded-full bg-white"
-                    />
-                  )}
-                  <span className="relative z-10">{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {ambientPreset !== 'off' && (
-            <input
-              type="range"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={ambientVolume}
-              onChange={(e) => onUpdateAmbient(ambientPreset, Number(e.target.value))}
-              aria-label="Ambient audio volume"
-              className="h-1 w-16 cursor-pointer accent-white"
-            />
-          )}
-        </div>
+        <StudyAudioPill
+          audioSource={audioSource}
+          onChangeAudioSource={onChangeAudioSource}
+          ambientPreset={ambientPreset}
+          ambientVolume={ambientVolume}
+          onUpdateAmbient={onUpdateAmbient}
+          isMuted={isMuted}
+          onToggleMute={() => setIsMuted((m) => !m)}
+          onUnmute={() => setIsMuted(false)}
+          spotifyTier={spotifyTier}
+          spotifyAutoSync={spotifyAutoSync}
+          spotifyMonochromeArt={spotifyMonochromeArt}
+          pinnedPlaylists={pinnedPlaylists}
+          isTimerRunning={isRunning && phase === 'work'}
+          sessionEndingSignal={sessionEndingSignal}
+          onPopoverOpenChange={setAudioPopoverOpen}
+        />
 
         {/* Lightweight monochrome SlideToConfirm for Finish Session */}
         <div ref={finishAnchorRef} className="w-full max-w-[290px]">

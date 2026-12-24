@@ -1,6 +1,7 @@
 import type {
   AmbientPresetId,
   AppSettings,
+  AudioSourceMode,
   BackgroundMode,
   BookPageIndexEntry,
   BookVaultEntry,
@@ -13,6 +14,7 @@ import type {
   MistakeEntry,
   PaperLogType,
   PastPaperLog,
+  PinnedPlaylist,
   ResourceLink,
   StudyPresetId,
   StudySession,
@@ -39,6 +41,7 @@ export const STORAGE_KEYS = {
   resources: `${STORAGE_PREFIX}resources`,
   books_vault: `${STORAGE_PREFIX}books_vault`,
   books_page_index: `${STORAGE_PREFIX}books_page_index`,
+  pinned_playlists: `${STORAGE_PREFIX}pinned_playlists`,
   app_settings: `${STORAGE_PREFIX}app_settings`,
 } as const;
 
@@ -48,6 +51,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   examDate: DEFAULT_EXAM_DATE,
   ambientPreset: 'off',
   ambientVolume: 0.35,
+  audioSource: 'ambient',
+  spotifyAutoSync: false,
+  spotifyMonochromeArt: true,
   sweepTint: 'monochrome',
   bgMode: 'fluid',
   cursorShip: false,
@@ -56,6 +62,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 const VALID_SUBJECTS = new Set<SubjectId>(['biology', 'chemistry', 'physics']);
 const VALID_MEDIUMS = new Set<TopicMedium>(['en', 'si']);
 const VALID_AMBIENT = new Set<AmbientPresetId>(['off', 'rain', 'brown', 'hum']);
+const VALID_AUDIO_SOURCES = new Set<AudioSourceMode>(['ambient', 'spotify']);
 const VALID_STUDY_PRESETS = new Set<StudyPresetId>([
   'stopwatch',
   'pomo25',
@@ -129,6 +136,17 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     : DEFAULT_APP_SETTINGS.bgMode;
   const cursorShip =
     typeof rec.cursorShip === 'boolean' ? rec.cursorShip : DEFAULT_APP_SETTINGS.cursorShip;
+  const audioSource: AudioSourceMode = VALID_AUDIO_SOURCES.has(rec.audioSource as AudioSourceMode)
+    ? (rec.audioSource as AudioSourceMode)
+    : DEFAULT_APP_SETTINGS.audioSource;
+  const spotifyAutoSync =
+    typeof rec.spotifyAutoSync === 'boolean'
+      ? rec.spotifyAutoSync
+      : DEFAULT_APP_SETTINGS.spotifyAutoSync;
+  const spotifyMonochromeArt =
+    typeof rec.spotifyMonochromeArt === 'boolean'
+      ? rec.spotifyMonochromeArt
+      : DEFAULT_APP_SETTINGS.spotifyMonochromeArt;
 
   return {
     topicMedium,
@@ -136,6 +154,9 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     examDate,
     ambientPreset,
     ambientVolume,
+    audioSource,
+    spotifyAutoSync,
+    spotifyMonochromeArt,
     sweepTint,
     bgMode,
     cursorShip,
@@ -444,6 +465,31 @@ function sanitizeBooksPageIndex(raw: unknown): BookPageIndexEntry[] {
   return out;
 }
 
+const SAFE_SPOTIFY_ID_RE = /^[A-Za-z0-9]{10,40}$/;
+
+function sanitizePinnedPlaylists(raw: unknown): PinnedPlaylist[] {
+  if (!Array.isArray(raw)) return [];
+  const nowIso = new Date().toISOString();
+  const out: PinnedPlaylist[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!isRecord(item)) continue;
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    const playlistId = typeof item.playlistId === 'string' ? item.playlistId.trim() : '';
+    if (!name || !SAFE_SPOTIFY_ID_RE.test(playlistId)) continue;
+    if (seenIds.has(playlistId)) continue;
+    seenIds.add(playlistId);
+    out.push({
+      id: asIsoString(item.id, `pl-migrated-${i}`),
+      name: name.slice(0, 80),
+      playlistId,
+      createdAt: asIsoString(item.createdAt, nowIso),
+    });
+  }
+  return out;
+}
+
 export function createEmptyStoreState(): LockInStoreState {
   return {
     study_sessions: [],
@@ -456,13 +502,14 @@ export function createEmptyStoreState(): LockInStoreState {
     resources: [],
     books_vault: [],
     books_page_index: [],
+    pinned_playlists: [],
     app_settings: { ...DEFAULT_APP_SETTINGS },
   };
 }
 
 /**
- * Pure migration & hydration function: safely normalizes arbitrary or legacy Phase 1
- * parsed slices into a guaranteed valid Phase 2 LockInStoreState.
+ * Pure migration & hydration function: safely normalizes arbitrary or legacy Phase 1/2
+ * parsed slices into a guaranteed valid Phase 3 LockInStoreState.
  */
 export function hydrateStoreState(
   rawSlices: Partial<Record<keyof LockInStoreState, unknown>>,
@@ -478,6 +525,7 @@ export function hydrateStoreState(
     resources: sanitizeResources(rawSlices.resources),
     books_vault: sanitizeBooksVault(rawSlices.books_vault),
     books_page_index: sanitizeBooksPageIndex(rawSlices.books_page_index),
+    pinned_playlists: sanitizePinnedPlaylists(rawSlices.pinned_playlists),
     app_settings: sanitizeAppSettings(rawSlices.app_settings),
   };
 }
@@ -514,6 +562,7 @@ export function loadStoreState(): LockInStoreState {
     resources: safeReadRawJson(STORAGE_KEYS.resources),
     books_vault: safeReadRawJson(STORAGE_KEYS.books_vault),
     books_page_index: safeReadRawJson(STORAGE_KEYS.books_page_index),
+    pinned_playlists: safeReadRawJson(STORAGE_KEYS.pinned_playlists),
     app_settings: safeReadRawJson(STORAGE_KEYS.app_settings),
   });
 }
@@ -544,7 +593,7 @@ export function saveFullStoreState(state: LockInStoreState): void {
 
 export function buildBackupPayload(state: LockInStoreState): LockInBackupPayload {
   return {
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     study_sessions: state.study_sessions,
     todos: state.todos,
@@ -556,6 +605,7 @@ export function buildBackupPayload(state: LockInStoreState): LockInBackupPayload
     resources: state.resources,
     books_vault: state.books_vault,
     books_page_index: state.books_page_index,
+    pinned_playlists: state.pinned_playlists,
     app_settings: state.app_settings,
   };
 }
@@ -581,6 +631,7 @@ export function parseAndValidateBackupJson(
         resources: p.resources,
         books_vault: p.books_vault,
         books_page_index: p.books_page_index,
+        pinned_playlists: p.pinned_playlists,
         app_settings: p.app_settings,
       }),
     };
