@@ -8,6 +8,7 @@ import {
   formatSpotifyDiagnostic,
   getStoredSpotifyTier,
   isPremiumRequiredError,
+  isSpotifyPlaybackControlRequest,
   isTokenExpiringSoon,
   isTrustedOAuthOrigin,
   loadSpotifyDiagnostic,
@@ -16,7 +17,10 @@ import {
   normalizePlaybackState,
   parseSpotifyPlaylistInput,
   saveSpotifyProfile,
+  spotifyNext,
+  spotifyPause,
   spotifyPlay,
+  spotifySetVolume,
 } from './spotify';
 
 function createMemoryStorage(): Storage {
@@ -122,11 +126,23 @@ test('buildSpotifyDeepLinks builds safe native and web links and rejects unsafe 
   assert.equal(buildSpotifyDeepLinks('../etc/passwd'), null);
 });
 
-test('detectSpotifyTier and isPremiumRequiredError strictly distinguish PREMIUM_REQUIRED from generic 403/401/404', () => {
+test('detectSpotifyTier ignores removed product field and playback control guard strictly gates PREMIUM_REQUIRED', () => {
+  // Spotify Feb 2026 update: data.product is undefined even for Premium accounts
+  assert.equal(detectSpotifyTier({ id: 'u1', display_name: 'Pulsika' }), 'premium');
+  assert.equal(detectSpotifyTier({ id: 'u1', product: undefined }), 'premium');
   assert.equal(detectSpotifyTier({ product: 'premium' }), 'premium');
-  assert.equal(detectSpotifyTier({ product: 'free' }), 'free');
-  assert.equal(detectSpotifyTier({ product: 'open' }), 'free');
-  assert.equal(detectSpotifyTier(null), 'free');
+  assert.equal(detectSpotifyTier({ product: 'free' }), 'premium');
+
+  // Playback control request matching (only write controls, never GET /me or GET /me/player)
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player/play?device_id=abc', 'PUT'), true);
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player/pause', 'PUT'), true);
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player/next', 'POST'), true);
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player/previous', 'POST'), true);
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player/volume?volume_percent=50', 'PUT'), true);
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player', 'PUT'), true);
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player', 'GET'), false);
+  assert.equal(isSpotifyPlaybackControlRequest('/me/player/devices', 'GET'), false);
+  assert.equal(isSpotifyPlaybackControlRequest('/me', 'GET'), false);
 
   // ONLY explicit 403 + error.reason === "PREMIUM_REQUIRED" triggers downgrade
   assert.equal(
@@ -142,17 +158,17 @@ test('detectSpotifyTier and isPremiumRequiredError strictly distinguish PREMIUM_
   assert.equal(isPremiumRequiredError(401, { error: { message: 'Unauthorized' } }), false);
 });
 
-test('formatSpotifyDiagnostic formats 200 OK, HTTP error, and network error cleanly', () => {
+test('formatSpotifyDiagnostic formats 200 OK Remote enabled, HTTP error, and network error cleanly', () => {
   assert.equal(
     formatSpotifyDiagnostic({
       status: 200,
       statusText: 'OK',
-      product: 'premium',
-      deviceCount: 1,
+      remoteEnabled: true,
+      deviceCount: 2,
       errorMessage: null,
       checkedAt: '2026-12-24T00:00:00.000Z',
     }),
-    'API: 200 OK · product: premium · devices: 1',
+    'API: 200 OK · Remote enabled · devices: 2',
   );
   assert.equal(
     formatSpotifyDiagnostic({
@@ -172,7 +188,54 @@ test('formatSpotifyDiagnostic formats 200 OK, HTTP error, and network error clea
   );
 });
 
-test('generic 403/404/network errors never overwrite stored premium tier to free', async () => {
+test('GET /v1/me 200 OK without product field defaults tier to premium immediately', async () => {
+  await withMockBrowserEnv(
+    (async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/me')) {
+        // Spotify Feb 2026 response: no `product` field at all
+        return new Response(
+          JSON.stringify({ id: 'u1', display_name: 'Pulsika' }),
+          { status: 200, statusText: 'OK' },
+        );
+      }
+      if (u.endsWith('/me/player/devices')) {
+        return new Response(
+          JSON.stringify({
+            devices: [
+              { id: 'd1', name: 'Desktop', type: 'Computer', is_active: true },
+              { id: 'd2', name: 'Pixel', type: 'Smartphone', is_active: false },
+            ],
+          }),
+          { status: 200, statusText: 'OK' },
+        );
+      }
+      return new Response('', { status: 204 });
+    }) as typeof fetch,
+    async () => {
+      window.localStorage.setItem(
+        'lockin27:v1:spotify_tokens',
+        JSON.stringify({
+          accessToken: 'valid-token',
+          refreshToken: 'valid-refresh',
+          expiresAt: Date.now() + 3_600_000,
+          tokenType: 'Bearer',
+        }),
+      );
+
+      const res = await checkSpotifyTierAndDevices();
+      assert.equal(res.ok, true);
+      assert.equal(getStoredSpotifyTier(), 'premium');
+      assert.equal(loadSpotifyProfile()?.product, 'premium');
+      assert.equal(
+        formatSpotifyDiagnostic(loadSpotifyDiagnostic()),
+        'API: 200 OK · Remote enabled · devices: 2',
+      );
+    },
+  );
+});
+
+test('generic 403/404/204/network errors never downgrade stored premium tier to free', async () => {
   await withMockBrowserEnv(
     (async (url: string | URL) => {
       const u = String(url);
@@ -187,6 +250,12 @@ test('generic 403/404/network errors never overwrite stored premium tier to free
           JSON.stringify({ error: { status: 404, reason: 'NO_ACTIVE_DEVICE', message: 'No active device' } }),
           { status: 404, statusText: 'Not Found' },
         );
+      }
+      if (u.includes('/me/player/pause')) {
+        return new Response(null, { status: 204 });
+      }
+      if (u.includes('/me/player/next')) {
+        throw new TypeError('Failed to fetch');
       }
       return new Response('', { status: 500 });
     }) as typeof fetch,
@@ -205,15 +274,24 @@ test('generic 403/404/network errors never overwrite stored premium tier to free
       const checkRes = await checkSpotifyTierAndDevices();
       assert.equal(checkRes.ok, false);
       assert.equal(getStoredSpotifyTier(), 'premium');
-      assert.equal(loadSpotifyProfile()?.product, 'premium');
       assert.equal(
         formatSpotifyDiagnostic(loadSpotifyDiagnostic()),
         'API: 403 · Forbidden: generic error',
       );
 
-      // 404 NO_ACTIVE_DEVICE on playback also keeps premium intact
+      // 404 NO_ACTIVE_DEVICE on playback keeps premium intact
       const playRes = await spotifyPlay(null);
       assert.equal(playRes.ok, false);
+      assert.equal(getStoredSpotifyTier(), 'premium');
+
+      // 204 on pause keeps premium intact
+      const pauseRes = await spotifyPause(null);
+      assert.equal(pauseRes.ok, true);
+      assert.equal(getStoredSpotifyTier(), 'premium');
+
+      // Network/CORS error on next keeps premium intact
+      const nextRes = await spotifyNext(null);
+      assert.equal(nextRes.ok, false);
       assert.equal(getStoredSpotifyTier(), 'premium');
     },
   );
@@ -252,7 +330,7 @@ test('401 auto-refreshes access token via refresh_token and retries once cleanly
         }
         assert.equal(authHeader, 'Bearer fresh-access-token');
         return new Response(
-          JSON.stringify({ id: 'u1', display_name: 'Pulsika', product: 'premium' }),
+          JSON.stringify({ id: 'u1', display_name: 'Pulsika' }),
           { status: 200 },
         );
       }
@@ -284,17 +362,17 @@ test('401 auto-refreshes access token via refresh_token and retries once cleanly
       assert.equal(getStoredSpotifyTier(), 'premium');
       assert.equal(
         formatSpotifyDiagnostic(loadSpotifyDiagnostic()),
-        'API: 200 OK · product: premium · devices: 1',
+        'API: 200 OK · Remote enabled · devices: 1',
       );
     },
   );
 });
 
-test('tier sets to free ONLY on 200 OK /v1/me product !== premium OR playback 403 PREMIUM_REQUIRED', async () => {
+test('tier downgrades to free ONLY when a playback control request returns 403 PREMIUM_REQUIRED', async () => {
   await withMockBrowserEnv(
     (async (url: string | URL) => {
       const u = String(url);
-      if (u.includes('/me/player/play')) {
+      if (u.includes('/me/player/volume')) {
         return new Response(
           JSON.stringify({
             error: { status: 403, reason: 'PREMIUM_REQUIRED', message: 'Player command failed: Premium required' },
@@ -316,10 +394,10 @@ test('tier sets to free ONLY on 200 OK /v1/me product !== premium OR playback 40
       );
       saveSpotifyProfile({ id: 'u1', displayName: 'User', product: 'premium' });
 
-      const playRes = await spotifyPlay(null);
-      assert.equal(playRes.ok, false);
-      if (!playRes.ok) {
-        assert.equal(playRes.reason, 'premium_required');
+      const volRes = await spotifySetVolume(50, null);
+      assert.equal(volRes.ok, false);
+      if (!volRes.ok) {
+        assert.equal(volRes.reason, 'premium_required');
       }
       assert.equal(getStoredSpotifyTier(), 'free');
     },

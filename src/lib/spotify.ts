@@ -35,7 +35,7 @@ interface PkcePendingRecord {
 export interface SpotifyCheckDiagnostic {
   status: number | null;
   statusText?: string | null;
-  product?: string | null;
+  remoteEnabled?: boolean | null;
   deviceCount?: number | null;
   errorMessage?: string | null;
   checkedAt: string;
@@ -152,12 +152,15 @@ export function buildSpotifyDeepLinks(
   };
 }
 
+/**
+ * Spotify removed the `product` field from GET /v1/me in the February 2026 Web API update,
+ * so `data.product` is `undefined` even for Premium accounts.
+ * Always default any valid 200 OK /v1/me profile response to "premium" so remote controls
+ * are enabled immediately, and only downgrade on explicit playback 403 PREMIUM_REQUIRED.
+ */
 export function detectSpotifyTier(mePayload: unknown): 'premium' | 'free' {
-  if (!mePayload || typeof mePayload !== 'object') return 'free';
-  const product = (mePayload as { product?: unknown }).product;
-  return typeof product === 'string' && product.trim().toLowerCase() === 'premium'
-    ? 'premium'
-    : 'free';
+  if (!mePayload || typeof mePayload !== 'object') return 'premium';
+  return 'premium';
 }
 
 /**
@@ -173,8 +176,23 @@ export function isPremiumRequiredError(status: number, body: unknown): boolean {
   return typeof errObj.reason === 'string' && errObj.reason.trim().toUpperCase() === 'PREMIUM_REQUIRED';
 }
 
-export function isSpotifyPlaybackEndpoint(endpoint: string): boolean {
-  return endpoint === '/me/player' || endpoint.startsWith('/me/player/');
+/**
+ * True only for real playback control mutation requests (play, pause, next, previous, volume,
+ * device transfer). Read-only endpoints (GET /me, GET /me/player, GET /me/player/devices)
+ * must never downgrade the user's tier.
+ */
+export function isSpotifyPlaybackControlRequest(endpoint: string, method?: string): boolean {
+  const verb = (method ?? 'GET').toUpperCase();
+  if (verb !== 'PUT' && verb !== 'POST') return false;
+  const pathOnly = endpoint.split('?')[0];
+  return (
+    pathOnly === '/me/player' ||
+    pathOnly === '/me/player/play' ||
+    pathOnly === '/me/player/pause' ||
+    pathOnly === '/me/player/next' ||
+    pathOnly === '/me/player/previous' ||
+    pathOnly === '/me/player/volume'
+  );
 }
 
 export function extractSpotifyErrorMessage(body: unknown, statusText?: string): string {
@@ -209,9 +227,9 @@ export function extractSpotifyErrorMessage(body: unknown, statusText?: string): 
 export function formatSpotifyDiagnostic(diag: SpotifyCheckDiagnostic | null): string {
   if (!diag) return 'API: not checked yet';
   if (diag.status === 200) {
-    const productLabel = diag.product && diag.product.trim() ? diag.product.trim() : 'unknown';
+    const modeLabel = diag.remoteEnabled === false ? 'Free account' : 'Remote enabled';
     const devicesLabel = typeof diag.deviceCount === 'number' ? String(diag.deviceCount) : '0';
-    return `API: 200 OK · product: ${productLabel} · devices: ${devicesLabel}`;
+    return `API: 200 OK · ${modeLabel} · devices: ${devicesLabel}`;
   }
   if (typeof diag.status === 'number') {
     const detail = diag.errorMessage?.trim() || diag.statusText?.trim() || 'Request failed';
@@ -382,7 +400,7 @@ export function getStoredSpotifyTier(): SpotifyTier {
   const token = loadSpotifyToken();
   if (!token) return 'disconnected';
   const profile = loadSpotifyProfile();
-  return profile?.product === 'premium' ? 'premium' : 'free';
+  return profile?.product === 'free' ? 'free' : 'premium';
 }
 
 export function loadSpotifyDiagnostic(): SpotifyCheckDiagnostic | null {
@@ -395,7 +413,7 @@ export function loadSpotifyDiagnostic(): SpotifyCheckDiagnostic | null {
     return {
       status: typeof parsed.status === 'number' ? parsed.status : null,
       statusText: typeof parsed.statusText === 'string' ? parsed.statusText : null,
-      product: typeof parsed.product === 'string' ? parsed.product : null,
+      remoteEnabled: typeof parsed.remoteEnabled === 'boolean' ? parsed.remoteEnabled : null,
       deviceCount: typeof parsed.deviceCount === 'number' ? parsed.deviceCount : null,
       errorMessage: typeof parsed.errorMessage === 'string' ? parsed.errorMessage : null,
       checkedAt: parsed.checkedAt,
@@ -707,9 +725,11 @@ function recordDiagnostic(diag: SpotifyCheckDiagnostic): void {
 
 export function downgradeStoredTierToFree(): void {
   const existing = loadSpotifyProfile();
-  if (existing && existing.product !== 'free') {
-    saveSpotifyProfile({ ...existing, product: 'free' });
-  }
+  saveSpotifyProfile({
+    id: existing?.id ?? 'spotify-user',
+    displayName: existing?.displayName ?? 'Spotify Account',
+    product: 'free',
+  });
   notifyTierChange('free');
 }
 
@@ -781,11 +801,12 @@ async function spotifyApiFetch<T>(
       };
     }
 
-    // ONLY downgrade stored tier to "free" on playback endpoints when Spotify
-    // explicitly returns 403 with error.reason === "PREMIUM_REQUIRED".
+    // ONLY downgrade stored tier to "free" on real playback control requests
+    // (play, pause, next, previous, volume, device transfer) when Spotify
+    // explicitly returns HTTP 403 with error.reason === "PREMIUM_REQUIRED".
     if (
       resp.status === 403 &&
-      isSpotifyPlaybackEndpoint(endpoint) &&
+      isSpotifyPlaybackControlRequest(endpoint, init.method) &&
       isPremiumRequiredError(resp.status, body)
     ) {
       const errMsg = extractSpotifyErrorMessage(body, 'Premium required');
@@ -793,7 +814,7 @@ async function spotifyApiFetch<T>(
       recordDiagnostic({
         status: 403,
         statusText: resp.statusText || 'Forbidden',
-        product: 'free',
+        remoteEnabled: false,
         deviceCount: null,
         errorMessage: errMsg,
         checkedAt: new Date().toISOString(),
@@ -855,14 +876,15 @@ export async function fetchSpotifyProfile(): Promise<SpotifyApiResult<SpotifyPro
     };
   }
 
-  // Only set tier to "free" when GET /v1/me actually succeeded (200 OK) AND data.product !== "premium".
+  // Spotify removed `product` from GET /v1/me in Feb 2026 — default any 200 OK
+  // profile response to "premium" so full Spotify Connect remote controls are enabled.
   const profile: SpotifyProfile = {
     id: typeof raw.id === 'string' && raw.id ? raw.id : 'spotify-user',
     displayName:
       typeof raw.display_name === 'string' && raw.display_name.trim()
         ? raw.display_name.trim()
         : 'Spotify Account',
-    product: detectSpotifyTier(raw),
+    product: 'premium',
   };
   saveSpotifyProfile(profile);
   notifyTierChange(profile.product);
@@ -877,9 +899,9 @@ export interface SpotifyTierCheckPayload {
 
 /**
  * Performs a real check against GET /v1/me (and GET /v1/me/player/devices on 200 OK).
- * Records the exact diagnostic snapshot so Settings can display e.g.:
- *   "API: 200 OK · product: premium · devices: 1"
- * or the exact HTTP error message without ever overwriting "premium" on failure.
+ * Defaults to "premium" (Remote enabled) on 200 OK without checking the removed `product`
+ * field, and records a clean diagnostic snapshot e.g.:
+ *   "API: 200 OK · Remote enabled · devices: 2"
  */
 export async function checkSpotifyTierAndDevices(): Promise<
   SpotifyApiResult<SpotifyTierCheckPayload>
@@ -891,7 +913,7 @@ export async function checkSpotifyTierAndDevices(): Promise<
     recordDiagnostic({
       status: meRes.status ?? null,
       statusText: null,
-      product: null,
+      remoteEnabled: null,
       deviceCount: null,
       errorMessage: meRes.message || meRes.reason,
       checkedAt,
@@ -904,7 +926,7 @@ export async function checkSpotifyTierAndDevices(): Promise<
     const diag: SpotifyCheckDiagnostic = {
       status: meRes.status ?? 200,
       statusText: 'OK',
-      product: null,
+      remoteEnabled: null,
       deviceCount: null,
       errorMessage: 'Empty /v1/me response',
       checkedAt,
@@ -913,15 +935,13 @@ export async function checkSpotifyTierAndDevices(): Promise<
     return { ok: false, reason: 'api_error', status: 200, message: 'Empty /v1/me response' };
   }
 
-  const rawProduct =
-    typeof raw.product === 'string' && raw.product.trim() ? raw.product.trim().toLowerCase() : null;
   const profile: SpotifyProfile = {
     id: typeof raw.id === 'string' && raw.id ? raw.id : 'spotify-user',
     displayName:
       typeof raw.display_name === 'string' && raw.display_name.trim()
         ? raw.display_name.trim()
         : 'Spotify Account',
-    product: detectSpotifyTier(raw),
+    product: 'premium',
   };
   saveSpotifyProfile(profile);
   notifyTierChange(profile.product);
@@ -933,7 +953,7 @@ export async function checkSpotifyTierAndDevices(): Promise<
   const diagnostic: SpotifyCheckDiagnostic = {
     status: 200,
     statusText: 'OK',
-    product: rawProduct ?? profile.product,
+    remoteEnabled: true,
     deviceCount,
     errorMessage: null,
     checkedAt,
