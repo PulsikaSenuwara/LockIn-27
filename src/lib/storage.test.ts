@@ -131,7 +131,7 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
   assert.equal(clean.cursorShip, false);
   assert.equal('sweepTint' in clean, false);
   assert.equal('bgMode' in clean, false);
-  assert.deepEqual(clean.homeCardOrder, ['countdown', 'analytics', 'todos']);
+  assert.deepEqual(clean.homeCardOrder, ['analytics', 'todos']);
 });
 
 test('parseAndValidateBackupJson safely hydrates v1 backup payloads missing Phase 2 collections', () => {
@@ -177,7 +177,7 @@ test('parseAndValidateBackupJson safely hydrates v1 backup payloads missing Phas
     assert.equal(parsed.state.app_settings.audioSource, 'ambient');
     assert.equal(parsed.state.app_settings.spotifyAutoSync, false);
     assert.equal(parsed.state.app_settings.spotifyMonochromeArt, true);
-    assert.deepEqual(parsed.state.app_settings.homeCardOrder, ['countdown', 'analytics', 'todos']);
+    assert.deepEqual(parsed.state.app_settings.homeCardOrder, ['analytics', 'todos']);
   }
 });
 
@@ -249,25 +249,19 @@ test('sanitizeAppSettings defaults homeCards to all true and preserves partial b
 });
 
 test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve custom card order safely', () => {
-  assert.deepEqual(sanitizeHomeCardOrder(null), ['countdown', 'analytics', 'todos']);
+  assert.deepEqual(sanitizeHomeCardOrder(null), ['analytics', 'todos']);
+  // Legacy 'countdown' and unknown values are stripped while preserving user order
   assert.deepEqual(sanitizeHomeCardOrder(['todos', 'todos', 'subjects', 'countdown']), [
     'todos',
-    'countdown',
     'analytics',
   ]);
 
-  const movedUp = reorderHomeCardSection(['countdown', 'analytics', 'todos'], 'todos', 'up');
-  assert.deepEqual(movedUp, ['countdown', 'todos', 'analytics']);
-  const movedTop = reorderHomeCardSection(movedUp, 'todos', 'up');
-  assert.deepEqual(movedTop, ['todos', 'countdown', 'analytics']);
+  const movedUp = reorderHomeCardSection(['analytics', 'todos'], 'todos', 'up');
+  assert.deepEqual(movedUp, ['todos', 'analytics']);
   // Boundary clamp at index 0
-  assert.deepEqual(reorderHomeCardSection(movedTop, 'todos', 'up'), [
-    'todos',
-    'countdown',
-    'analytics',
-  ]);
-  const movedDown = reorderHomeCardSection(movedTop, 'todos', 'down');
-  assert.deepEqual(movedDown, ['countdown', 'todos', 'analytics']);
+  assert.deepEqual(reorderHomeCardSection(movedUp, 'todos', 'up'), ['todos', 'analytics']);
+  const movedDown = reorderHomeCardSection(movedUp, 'todos', 'down');
+  assert.deepEqual(movedDown, ['analytics', 'todos']);
 
   const backupJson = JSON.stringify({
     version: 3,
@@ -285,17 +279,13 @@ test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve cu
     pinned_playlists: [],
     app_settings: {
       ...DEFAULT_APP_SETTINGS,
-      homeCardOrder: ['todos', 'analytics', 'countdown'],
+      homeCardOrder: ['todos', 'analytics'],
     },
   });
   const parsed = parseAndValidateBackupJson(backupJson);
   assert.equal(parsed.valid, true);
   if (parsed.valid) {
-    assert.deepEqual(parsed.state.app_settings.homeCardOrder, [
-      'todos',
-      'analytics',
-      'countdown',
-    ]);
+    assert.deepEqual(parsed.state.app_settings.homeCardOrder, ['todos', 'analytics']);
   }
 });
 

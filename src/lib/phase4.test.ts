@@ -294,7 +294,7 @@ test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_m
     heatmap: false,
     todos: true,
   });
-  assert.deepEqual(remote.homeCardOrder, ['todos', 'countdown', 'analytics']);
+  assert.deepEqual(remote.homeCardOrder, ['todos', 'analytics']);
   assert.equal(remote.spotifyAutoSync, true);
 
   const playlists = [
@@ -322,7 +322,7 @@ test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_m
     heatmap: false,
     todos: true,
   });
-  assert.deepEqual(fullPayload.home_card_order, ['todos', 'countdown', 'analytics']);
+  assert.deepEqual(fullPayload.home_card_order, ['todos', 'analytics']);
   assert.deepEqual(fullPayload.pinned_playlists, playlists);
 
   const fallbackPayload = buildAppSettingsUpsertPayload(

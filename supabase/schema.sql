@@ -39,7 +39,7 @@ create table if not exists public.app_settings (
   sweep_tint text not null default 'monochrome' check (sweep_tint in ('monochrome', 'blue')),
   cursor_ship boolean not null default false,
   home_cards jsonb not null default '{"countdown":true,"workedHours":true,"heatmap":true,"todos":true}'::jsonb,
-  home_card_order jsonb not null default '["countdown","analytics","todos"]'::jsonb,
+  home_card_order jsonb not null default '["analytics","todos"]'::jsonb,
   pinned_playlists jsonb not null default '[]'::jsonb,
   spotify_auto_sync boolean not null default false,
   spotify_refresh_token text,
@@ -50,7 +50,7 @@ alter table public.app_settings
   add column if not exists home_cards jsonb not null default '{"countdown":true,"workedHours":true,"heatmap":true,"todos":true}'::jsonb;
 
 alter table public.app_settings
-  add column if not exists home_card_order jsonb not null default '["countdown","analytics","todos"]'::jsonb;
+  add column if not exists home_card_order jsonb not null default '["analytics","todos"]'::jsonb;
 
 alter table public.app_settings
   add column if not exists spotify_auto_sync boolean not null default false;

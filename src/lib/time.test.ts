@@ -5,6 +5,7 @@ import {
   formatMinutesHuman,
   formatTimerClock,
   getColomboDateKey,
+  getColomboDisplayStamp,
   getDaysUntilExam,
 } from './time';
 import type { StudySession } from '../types/lockin';
@@ -17,6 +18,12 @@ test('getColomboDateKey shifts UTC timestamps by +05:30 accurately', () => {
   // 2026-12-23T18:00:00Z is 2026-12-23 23:30 in Asia/Colombo
   const sameDayUtc = new Date('2026-12-23T18:00:00Z');
   assert.equal(getColomboDateKey(sameDayUtc), '2026-12-23');
+
+  const stamp = getColomboDisplayStamp(lateUtc);
+  assert.equal(stamp.includes('LKT'), false);
+  assert.equal(stamp.includes('Colombo'), false);
+  assert.equal(stamp.includes('05:30'), false);
+  assert.equal(stamp.includes('24'), true);
 });
 
 test('getDaysUntilExam computes exact remaining days and clamps past dates to 0', () => {

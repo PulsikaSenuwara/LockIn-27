@@ -27,9 +27,9 @@ export function getColomboDisplayStamp(now: Date = new Date()): string {
       month: 'short',
       year: 'numeric',
     });
-    return `${formatter.format(now)} · LKT`;
+    return formatter.format(now);
   } catch {
-    return `${getColomboDateKey(now)} · LKT`;
+    return getColomboDateKey(now);
   }
 }
 

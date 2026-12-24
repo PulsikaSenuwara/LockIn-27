@@ -286,63 +286,43 @@ export function SettingsModal({
                         </button>
                       </div>
                       <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                        Subjects stay pinned at the top. Reorder or toggle the sections below.
+                        Countdown and Subjects stay pinned at the top. Reorder or toggle the cards
+                        below.
                       </p>
 
-                      <div className="mt-3.5 space-y-2.5" data-testid="settings-home-card-order-list">
+                      {/* Pinned Countdown visibility toggle (fixed above Subjects) */}
+                      <div
+                        data-testid="settings-card-row-countdown"
+                        className="mt-3.5 flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.02] px-3 py-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate text-xs font-medium text-[#E4E4E7]">
+                            Exam Countdown
+                          </span>
+                          <span className="text-[10px] font-medium tracking-[0.04em] text-[#71717A] uppercase">
+                            Pinned
+                          </span>
+                        </div>
+                        <MonochromeTabs
+                          aria-label="Show Exam Countdown on Home Dashboard"
+                          value={settings.homeCards.countdown ? 'on' : 'off'}
+                          onValueChange={(v) =>
+                            onUpdateSettings({
+                              homeCards: { ...settings.homeCards, countdown: v === 'on' },
+                            })
+                          }
+                          size="sm"
+                          options={[
+                            { value: 'off', label: 'Off' },
+                            { value: 'on', label: 'On' },
+                          ]}
+                        />
+                      </div>
+
+                      <div className="mt-2.5 space-y-2.5" data-testid="settings-home-card-order-list">
                         {orderedCards.map((sectionId, idx) => {
                           const canMoveUp = idx > 0;
                           const canMoveDown = idx < orderedCards.length - 1;
-
-                          if (sectionId === 'countdown') {
-                            return (
-                              <div
-                                key="countdown"
-                                data-testid="settings-card-row-countdown"
-                                className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-2"
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <div className="flex shrink-0 items-center gap-0.5">
-                                    <button
-                                      type="button"
-                                      disabled={!canMoveUp}
-                                      onClick={() => moveCard('countdown', 'up')}
-                                      aria-label="Move Exam Countdown up"
-                                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
-                                    >
-                                      <ArrowUp className="h-3.5 w-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={!canMoveDown}
-                                      onClick={() => moveCard('countdown', 'down')}
-                                      aria-label="Move Exam Countdown down"
-                                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
-                                    >
-                                      <ArrowDown className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                  <span className="truncate text-xs font-medium text-[#E4E4E7]">
-                                    Exam Countdown
-                                  </span>
-                                </div>
-                                <MonochromeTabs
-                                  aria-label="Show Exam Countdown on Home Dashboard"
-                                  value={settings.homeCards.countdown ? 'on' : 'off'}
-                                  onValueChange={(v) =>
-                                    onUpdateSettings({
-                                      homeCards: { ...settings.homeCards, countdown: v === 'on' },
-                                    })
-                                  }
-                                  size="sm"
-                                  options={[
-                                    { value: 'off', label: 'Off' },
-                                    { value: 'on', label: 'On' },
-                                  ]}
-                                />
-                              </div>
-                            );
-                          }
 
                           if (sectionId === 'analytics') {
                             return (
@@ -491,7 +471,7 @@ export function SettingsModal({
                   2027 A/L Exam Date
                 </label>
                 <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                  Countdown calculated in Asia/Colombo (+05:30).
+                  Target date for the 2027 A/L exam countdown.
                 </p>
                 <input
                   id="settings-exam-date"

@@ -45,7 +45,6 @@ export const STORAGE_KEYS = {
 } as const;
 
 export const DEFAULT_HOME_CARD_ORDER: readonly HomeCardSectionId[] = [
-  'countdown',
   'analytics',
   'todos',
 ] as const;

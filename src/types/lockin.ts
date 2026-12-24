@@ -192,7 +192,7 @@ export interface BookPageIndexEntry {
   updatedAt: string;
 }
 
-export type HomeCardSectionId = 'countdown' | 'analytics' | 'todos';
+export type HomeCardSectionId = 'analytics' | 'todos';
 
 export interface HomeCardsConfig {
   countdown: boolean;
@@ -218,7 +218,7 @@ export interface AppSettings {
   cursorShip: boolean;
   /** Visibility toggles for Home Dashboard cards */
   homeCards: HomeCardsConfig;
-  /** Custom display order for reorderable Home Dashboard sections below pinned Subjects */
+  /** Custom display order for reorderable Home Dashboard sections below pinned Countdown & Subjects */
   homeCardOrder: HomeCardSectionId[];
 }
 

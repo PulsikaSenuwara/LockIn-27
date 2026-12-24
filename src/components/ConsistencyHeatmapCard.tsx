@@ -79,7 +79,7 @@ export function ConsistencyHeatmapCard({ sessions }: ConsistencyHeatmapCardProps
             All-subjects study streaks appear here as you log sessions.
           </span>
         ) : (
-          <span>All subjects · Asia/Colombo (+05:30)</span>
+          <span>All subjects · Last 12 weeks</span>
         )}
       </div>
 
