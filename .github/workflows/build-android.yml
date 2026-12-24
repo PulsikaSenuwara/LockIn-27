@@ -46,9 +46,27 @@ jobs:
             npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           fi
 
-      - name: Initialize Android project if missing
+      - name: Write plain capacitor.config.json for CI
         env:
           CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const serverUrl = (process.env.CAPACITOR_SERVER_URL || "https://lockin27.vercel.app").trim();
+            const cfg = {
+              appId: "com.lockin27.app",
+              appName: "LockIn 27",
+              webDir: "dist",
+              server: {
+                url: serverUrl,
+                cleartext: false
+              }
+            };
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+            if (fs.existsSync("capacitor.config.ts")) fs.unlinkSync("capacitor.config.ts");
+          '
+
+      - name: Initialize Android project if missing
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -130,8 +148,6 @@ jobs:
           '
 
       - name: Sync Capacitor Android project
-        env:
-          CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
         run: npx cap sync android
 
       - name: Assemble debug APK
