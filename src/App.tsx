@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
-import { MonochromeBackdrop } from './components/MonochromeBackdrop';
 import { MonochromeGalaxyBackdrop } from './components/MonochromeGalaxyBackdrop';
 import { CursorSpaceship } from './components/CursorSpaceship';
 import { LiquidMetalSplash } from './components/LiquidMetalSplash';
@@ -20,7 +19,6 @@ import {
   shouldShowAuthGate,
 } from './lib/authValidation';
 import {
-  applySweepTintCssVars,
   navigateWithSweep as runUnifiedSweep,
   subscribeSweepState,
   type SweepOriginInput,
@@ -166,11 +164,6 @@ export default function App() {
     }, 1200);
     return () => window.clearTimeout(hardFallback);
   }, [splashDone]);
-
-  // Sync Sweep Transition Tint CSS custom properties immediately whenever setting changes
-  useEffect(() => {
-    applySweepTintCssVars(store.app_settings.sweepTint);
-  }, [store.app_settings.sweepTint]);
 
   const scheduleCloudSync = useCallback(
     (nextState: LockInStoreState) => {
@@ -601,7 +594,6 @@ export default function App() {
       if (isTransitioningRef.current) return;
       runUnifiedSweep({
         origin: originEventOrRect,
-        tint: store.app_settings.sweepTint,
         onSwap: (resolved) => {
           revealSeqRef.current += 1;
           setViewReveal({
@@ -613,7 +605,7 @@ export default function App() {
         },
       });
     },
-    [store.app_settings.sweepTint],
+    [],
   );
 
   const exitStudyModeWithSweep = useCallback(
@@ -658,22 +650,15 @@ export default function App() {
     <MotionConfig reducedMotion="user">
         <div
           data-route={route.view}
-          data-bg-mode={store.app_settings.bgMode}
+          data-bg-mode="galaxy"
           data-sweeping={isSweeping ? 'true' : 'false'}
           className="relative min-h-dvh w-full bg-[#0A0A0C] text-white"
         >
-          {/* Ambient monochrome backdrop (fluid shader or deep-space galaxy) — pauses/dims in Study Mode AND throttles during sweepPage / drawers */}
-          {store.app_settings.bgMode === 'galaxy' ? (
-            <MonochromeGalaxyBackdrop
-              paused={isStudyMode}
-              sweeping={isSweeping || overlayOpen}
-            />
-          ) : (
-            <MonochromeBackdrop
-              paused={isStudyMode}
-              sweeping={isSweeping || overlayOpen}
-            />
-          )}
+          {/* Locked lightweight Monochrome Galaxy backdrop — pauses/dims in Study Mode AND pauses during sweeps/drawers */}
+          <MonochromeGalaxyBackdrop
+            paused={isStudyMode}
+            sweeping={isSweeping || overlayOpen}
+          />
 
           {/* Optional desktop-only monochrome wireframe cursor spaceship (behind glass UI, auto-hidden in Study Mode & Past Paper Runner) */}
           <CursorSpaceship
@@ -726,6 +711,7 @@ export default function App() {
                 sessions={store.study_sessions}
                 todos={store.todos}
                 homeCards={store.app_settings.homeCards}
+                homeCardOrder={store.app_settings.homeCardOrder}
                 spotifyTier={spotify.tier}
                 spotifyConnecting={spotify.connecting}
                 onConnectSpotify={() => {

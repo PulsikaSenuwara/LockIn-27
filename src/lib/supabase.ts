@@ -15,7 +15,7 @@ import type {
   TodoItem,
   UnitProgressRecord,
 } from '../types/lockin';
-import { hydrateStoreState } from './storage';
+import { hydrateStoreState, sanitizeHomeCardOrder } from './storage';
 
 export const WIWARANA_STORAGE_BUCKET = 'wiwarana-pdfs';
 
@@ -178,6 +178,7 @@ export interface RemoteAppSettingsRow {
   sweep_tint?: unknown;
   cursor_ship?: unknown;
   home_cards?: unknown;
+  home_card_order?: unknown;
   pinned_playlists?: unknown;
   spotify_auto_sync?: unknown;
   spotify_refresh_token?: unknown;
@@ -193,7 +194,7 @@ export function extractRemoteSpotifyRefreshToken(
 
 /**
  * Pure mapper converting a Supabase `app_settings` row into partial local AppSettings.
- * Preserves remote `topic_medium`, `home_cards`, and `spotify_auto_sync` accurately across devices.
+ * Preserves remote `topic_medium`, `home_cards`, `home_card_order`, and `spotify_auto_sync` across devices.
  */
 export function extractRemoteAppSettings(
   sRow: RemoteAppSettingsRow | null | undefined,
@@ -209,6 +210,10 @@ export function extractRemoteAppSettings(
 
   const homeCards = rawHomeCards
     ? {
+        countdown:
+          typeof rawHomeCards.countdown === 'boolean'
+            ? rawHomeCards.countdown
+            : fallback.homeCards.countdown,
         workedHours:
           typeof rawHomeCards.workedHours === 'boolean'
             ? rawHomeCards.workedHours
@@ -224,6 +229,10 @@ export function extractRemoteAppSettings(
       }
     : fallback.homeCards;
 
+  const homeCardOrder = Array.isArray(sRow.home_card_order)
+    ? sanitizeHomeCardOrder(sRow.home_card_order)
+    : fallback.homeCardOrder;
+
   return {
     topicMedium: hasRemoteMedium
       ? (sRow.topic_medium as AppSettings['topicMedium'])
@@ -233,17 +242,10 @@ export function extractRemoteAppSettings(
       typeof sRow.exam_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(sRow.exam_date)
         ? sRow.exam_date
         : fallback.examDate,
-    bgMode:
-      sRow.bg_mode === 'fluid' || sRow.bg_mode === 'galaxy'
-        ? (sRow.bg_mode as AppSettings['bgMode'])
-        : fallback.bgMode,
-    sweepTint:
-      sRow.sweep_tint === 'monochrome' || sRow.sweep_tint === 'blue'
-        ? (sRow.sweep_tint as AppSettings['sweepTint'])
-        : fallback.sweepTint,
     cursorShip:
       typeof sRow.cursor_ship === 'boolean' ? sRow.cursor_ship : fallback.cursorShip,
     homeCards,
+    homeCardOrder,
     spotifyAutoSync:
       typeof sRow.spotify_auto_sync === 'boolean'
         ? sRow.spotify_auto_sync
@@ -261,14 +263,15 @@ export function buildAppSettingsUpsertPayload(
     user_id: userId,
     topic_medium: settings.hasSelectedMedium ? settings.topicMedium : null,
     exam_date: settings.examDate,
-    bg_mode: settings.bgMode,
-    sweep_tint: settings.sweepTint,
+    bg_mode: 'galaxy',
+    sweep_tint: 'monochrome',
     cursor_ship: settings.cursorShip,
     pinned_playlists: pinnedPlaylists,
     updated_at: new Date().toISOString(),
   };
   if (includeExtendedColumns) {
     base.home_cards = settings.homeCards;
+    base.home_card_order = sanitizeHomeCardOrder(settings.homeCardOrder);
     base.spotify_auto_sync = settings.spotifyAutoSync;
   }
   return base;
@@ -276,9 +279,9 @@ export function buildAppSettingsUpsertPayload(
 
 /**
  * Immediately upserts `app_settings` (including `topic_medium`, `home_cards`,
- * `pinned_playlists`, and `spotify_auto_sync`) for `userId`.
+ * `home_card_order`, `pinned_playlists`, and `spotify_auto_sync`) for `userId`.
  * Automatically falls back to core columns if an existing Supabase instance has not
- * yet applied the optional `home_cards` / `spotify_auto_sync` ALTER TABLE migration.
+ * yet applied the optional extended column ALTER TABLE migrations.
  */
 export async function upsertAppSettingsToSupabase(
   userId: string,
@@ -301,6 +304,7 @@ export async function upsertAppSettingsToSupabase(
       errText.includes('pgrst204') ||
       errText.includes('42703') ||
       errText.includes('home_cards') ||
+      errText.includes('home_card_order') ||
       errText.includes('spotify_auto_sync') ||
       errText.includes('column');
 

@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_APP_SETTINGS,
+  DEFAULT_HOME_CARD_ORDER,
   hydrateStoreState,
   parseAndValidateBackupJson,
+  reorderHomeCardSection,
   sanitizeAppSettings,
+  sanitizeHomeCardOrder,
 } from './storage';
 import { buildPaperTrendSeries } from './subjectStats';
 
@@ -69,9 +72,8 @@ test('hydrateStoreState migrates Phase 1 legacy data with missing Phase 2 fields
   assert.deepEqual(hydrated.mcq_questions, []);
   assert.deepEqual(hydrated.mcq_attempts, []);
   assert.equal(hydrated.app_settings.topicMedium, 'si');
-  assert.equal(hydrated.app_settings.sweepTint, 'monochrome');
-  assert.equal(hydrated.app_settings.bgMode, 'fluid');
   assert.equal(hydrated.app_settings.cursorShip, false);
+  assert.deepEqual(hydrated.app_settings.homeCardOrder, [...DEFAULT_HOME_CARD_ORDER]);
 
   // Also ensure Phase 2 paper trend chart handles migrated logs cleanly
   const trends = buildPaperTrendSeries(hydrated.past_paper_logs, 'physics');
@@ -126,9 +128,10 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
   assert.equal(clean.examDate, DEFAULT_APP_SETTINGS.examDate);
   assert.equal(clean.ambientPreset, 'off');
   assert.equal(clean.ambientVolume, 1);
-  assert.equal(clean.sweepTint, 'monochrome');
-  assert.equal(clean.bgMode, 'fluid');
   assert.equal(clean.cursorShip, false);
+  assert.equal('sweepTint' in clean, false);
+  assert.equal('bgMode' in clean, false);
+  assert.deepEqual(clean.homeCardOrder, ['countdown', 'analytics', 'todos']);
 });
 
 test('parseAndValidateBackupJson safely hydrates v1 backup payloads missing Phase 2 collections', () => {
@@ -170,12 +173,11 @@ test('parseAndValidateBackupJson safely hydrates v1 backup payloads missing Phas
     assert.deepEqual(parsed.state.books_vault, []);
     assert.deepEqual(parsed.state.books_page_index, []);
     assert.deepEqual(parsed.state.pinned_playlists, []);
-    assert.equal(parsed.state.app_settings.sweepTint, 'monochrome');
-    assert.equal(parsed.state.app_settings.bgMode, 'fluid');
     assert.equal(parsed.state.app_settings.cursorShip, false);
     assert.equal(parsed.state.app_settings.audioSource, 'ambient');
     assert.equal(parsed.state.app_settings.spotifyAutoSync, false);
     assert.equal(parsed.state.app_settings.spotifyMonochromeArt, true);
+    assert.deepEqual(parsed.state.app_settings.homeCardOrder, ['countdown', 'analytics', 'todos']);
   }
 });
 
@@ -229,18 +231,71 @@ test('hydrateStoreState and backup round-trip preserve valid pinned_playlists an
 test('sanitizeAppSettings defaults homeCards to all true and preserves partial boolean toggles', () => {
   const legacy = sanitizeAppSettings({ topicMedium: 'en' });
   assert.deepEqual(legacy.homeCards, {
+    countdown: true,
     workedHours: true,
     heatmap: true,
     todos: true,
   });
 
   const partial = sanitizeAppSettings({
-    homeCards: { heatmap: false, workedHours: 'bad', todos: false },
+    homeCards: { countdown: false, heatmap: false, workedHours: 'bad', todos: false },
   });
   assert.deepEqual(partial.homeCards, {
+    countdown: false,
     workedHours: true,
     heatmap: false,
     todos: false,
   });
+});
+
+test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve custom card order safely', () => {
+  assert.deepEqual(sanitizeHomeCardOrder(null), ['countdown', 'analytics', 'todos']);
+  assert.deepEqual(sanitizeHomeCardOrder(['todos', 'todos', 'subjects', 'countdown']), [
+    'todos',
+    'countdown',
+    'analytics',
+  ]);
+
+  const movedUp = reorderHomeCardSection(['countdown', 'analytics', 'todos'], 'todos', 'up');
+  assert.deepEqual(movedUp, ['countdown', 'todos', 'analytics']);
+  const movedTop = reorderHomeCardSection(movedUp, 'todos', 'up');
+  assert.deepEqual(movedTop, ['todos', 'countdown', 'analytics']);
+  // Boundary clamp at index 0
+  assert.deepEqual(reorderHomeCardSection(movedTop, 'todos', 'up'), [
+    'todos',
+    'countdown',
+    'analytics',
+  ]);
+  const movedDown = reorderHomeCardSection(movedTop, 'todos', 'down');
+  assert.deepEqual(movedDown, ['countdown', 'todos', 'analytics']);
+
+  const backupJson = JSON.stringify({
+    version: 3,
+    exportedAt: '2026-12-24T00:00:00.000Z',
+    study_sessions: [],
+    todos: [],
+    unit_statuses: {},
+    mcq_questions: [],
+    mcq_attempts: [],
+    past_paper_logs: [],
+    mistakes: [],
+    resources: [],
+    books_vault: [],
+    books_page_index: [],
+    pinned_playlists: [],
+    app_settings: {
+      ...DEFAULT_APP_SETTINGS,
+      homeCardOrder: ['todos', 'analytics', 'countdown'],
+    },
+  });
+  const parsed = parseAndValidateBackupJson(backupJson);
+  assert.equal(parsed.valid, true);
+  if (parsed.valid) {
+    assert.deepEqual(parsed.state.app_settings.homeCardOrder, [
+      'todos',
+      'analytics',
+      'countdown',
+    ]);
+  }
 });
 

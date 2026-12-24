@@ -268,15 +268,16 @@ test('ensureNativeWidgetTokenProvisioned fails silently when offline or when Sup
   assert.equal(getSyncedWidgetTokenUserId(storage), 'user-offline');
 });
 
-test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_medium, home_cards, pinned_playlists, and spotify_auto_sync across devices', () => {
+test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_medium, home_cards, home_card_order, pinned_playlists, and spotify_auto_sync across devices', () => {
   const remote = extractRemoteAppSettings(
     {
       topic_medium: 'si',
       exam_date: '2027-08-12',
-      bg_mode: 'galaxy',
+      bg_mode: 'fluid',
       sweep_tint: 'blue',
       cursor_ship: true,
-      home_cards: { workedHours: true, heatmap: false, todos: true },
+      home_cards: { countdown: false, workedHours: true, heatmap: false, todos: true },
+      home_card_order: ['todos', 'countdown', 'analytics'],
       spotify_auto_sync: true,
     },
     DEFAULT_APP_SETTINGS,
@@ -286,10 +287,14 @@ test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_m
   assert.equal(remote.topicMedium, 'si');
   assert.equal(remote.hasSelectedMedium, true);
   assert.equal(remote.examDate, '2027-08-12');
-  assert.equal(remote.bgMode, 'galaxy');
-  assert.equal(remote.sweepTint, 'blue');
   assert.equal(remote.cursorShip, true);
-  assert.deepEqual(remote.homeCards, { workedHours: true, heatmap: false, todos: true });
+  assert.deepEqual(remote.homeCards, {
+    countdown: false,
+    workedHours: true,
+    heatmap: false,
+    todos: true,
+  });
+  assert.deepEqual(remote.homeCardOrder, ['todos', 'countdown', 'analytics']);
   assert.equal(remote.spotifyAutoSync, true);
 
   const playlists = [
@@ -308,8 +313,16 @@ test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_m
   );
   assert.equal(fullPayload.user_id, 'user-1');
   assert.equal(fullPayload.topic_medium, 'si');
+  assert.equal(fullPayload.bg_mode, 'galaxy');
+  assert.equal(fullPayload.sweep_tint, 'monochrome');
   assert.equal(fullPayload.spotify_auto_sync, true);
-  assert.deepEqual(fullPayload.home_cards, { workedHours: true, heatmap: false, todos: true });
+  assert.deepEqual(fullPayload.home_cards, {
+    countdown: false,
+    workedHours: true,
+    heatmap: false,
+    todos: true,
+  });
+  assert.deepEqual(fullPayload.home_card_order, ['todos', 'countdown', 'analytics']);
   assert.deepEqual(fullPayload.pinned_playlists, playlists);
 
   const fallbackPayload = buildAppSettingsUpsertPayload(
@@ -319,7 +332,10 @@ test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_m
     false,
   );
   assert.equal(fallbackPayload.topic_medium, 'si');
+  assert.equal(fallbackPayload.bg_mode, 'galaxy');
+  assert.equal(fallbackPayload.sweep_tint, 'monochrome');
   assert.equal('home_cards' in fallbackPayload, false);
+  assert.equal('home_card_order' in fallbackPayload, false);
   assert.equal('spotify_auto_sync' in fallbackPayload, false);
   // Normal settings upserts must NEVER overwrite spotify_refresh_token
   assert.equal('spotify_refresh_token' in fullPayload, false);

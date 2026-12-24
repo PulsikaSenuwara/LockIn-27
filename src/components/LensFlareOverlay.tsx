@@ -7,7 +7,7 @@ import { subscribeSweepState, type SweepVisualState } from '../lib/monochromeSwe
  *
  * - Animates ONLY compositor properties: transform: translate3d(-50%, -50%, 0) scale(0.05 -> 1) and opacity.
  * - Zero second WebGL2 pass, zero filter: blur, zero box-shadow animation, zero backdrop-filter.
- * - Respects sweepTint ("monochrome" default silver/white | "blue" icy-blue) via CSS vars.
+ * - Locked strictly to pure monochrome silver/white (#FFFFFF / #A1A1AA).
  */
 export function LensFlareOverlay() {
   const [sweep, setSweep] = useState<SweepVisualState>({
@@ -15,7 +15,6 @@ export function LensFlareOverlay() {
     originX: 0,
     originY: 0,
     diameter: 0,
-    tint: 'monochrome',
     seq: 0,
   });
 
@@ -34,7 +33,7 @@ export function LensFlareOverlay() {
       key={sweep.seq}
       aria-hidden="true"
       data-testid="sweep-lens-overlay"
-      data-sweep-tint={sweep.tint}
+      data-sweep-tint="monochrome"
       data-origin-x={String(sweep.originX)}
       data-origin-y={String(sweep.originY)}
       data-diameter={String(sweep.diameter)}

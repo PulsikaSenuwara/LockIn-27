@@ -5,10 +5,10 @@ import {
   DURATION_PANEL,
   DURATION_SWEEP,
   EASE_OUT,
+  MONOCHROME_SWEEP_PALETTE,
   SPRING_UI,
   SWEEP_MIDPOINT_MS,
   SWEEP_REVEAL_MS,
-  SWEEP_TINT_PRESETS,
   SWEEP_TOTAL_MS,
 } from './motion';
 import {
@@ -17,7 +17,6 @@ import {
   subscribeSweepState,
   type ResolvedSweepOrigin,
 } from './monochromeSweep';
-import { DEFAULT_APP_SETTINGS } from './storage';
 
 function createFakeTimers() {
   let nextId = 1;
@@ -69,13 +68,10 @@ test('single motion token system matches GPU-only radial sweep specification', (
   assert.equal(SWEEP_TOTAL_MS, 520);
 });
 
-test('sweep tint presets define Monochrome default and Blue Lens palette', () => {
-  assert.equal(DEFAULT_APP_SETTINGS.sweepTint, 'monochrome');
-  assert.equal(SWEEP_TINT_PRESETS.monochrome.primary, '#FFFFFF');
-  assert.equal(SWEEP_TINT_PRESETS.monochrome.secondary, '#A1A1AA');
-  assert.equal(SWEEP_TINT_PRESETS.blue.primary, '#38BDF8');
-  assert.equal(SWEEP_TINT_PRESETS.blue.secondary, '#0EA5E9');
-  assert.equal(SWEEP_TINT_PRESETS.blue.core, '#FFFFFF');
+test('sweep palette is locked to pure monochrome silver/white with zero blue presets', () => {
+  assert.equal(MONOCHROME_SWEEP_PALETTE.primary, '#FFFFFF');
+  assert.equal(MONOCHROME_SWEEP_PALETTE.secondary, '#A1A1AA');
+  assert.equal(MONOCHROME_SWEEP_PALETTE.core, '#FFFFFF');
 });
 
 test('resolveSweepOrigin computes exact center and farthest-corner diameter from rect, event, or viewport center', () => {
@@ -115,7 +111,6 @@ test('sweep controller locks against double-taps, emits exact origin, swaps at 2
   const timers = createFakeTimers();
   const events: Array<{
     active: boolean;
-    tint: string;
     originX: number;
     originY: number;
     diameter: number;
@@ -123,7 +118,6 @@ test('sweep controller locks against double-taps, emits exact origin, swaps at 2
   const unsub = subscribeSweepState((s) =>
     events.push({
       active: s.active,
-      tint: s.tint,
       originX: s.originX,
       originY: s.originY,
       diameter: s.diameter,
@@ -145,7 +139,6 @@ test('sweep controller locks against double-taps, emits exact origin, swaps at 2
 
   const started = controller.navigateWithSweep({
     origin: { left: 960, top: 640, width: 360, height: 164 },
-    tint: 'blue',
     onSwap: (resolved) => {
       swapCount += 1;
       swappedOrigin = resolved;
@@ -157,12 +150,10 @@ test('sweep controller locks against double-taps, emits exact origin, swaps at 2
   assert.equal(events.at(-1)?.active, true);
   assert.equal(events.at(-1)?.originX, 1140);
   assert.equal(events.at(-1)?.originY, 722);
-  assert.equal(events.at(-1)?.tint, 'blue');
 
   // Double-tap immediately during active sweep must be ignored
   const blocked = controller.navigateWithSweep({
     origin: { left: 40, top: 20, width: 120, height: 40 },
-    tint: 'monochrome',
     onSwap: () => {
       secondSwapCount += 1;
     },
@@ -194,12 +185,10 @@ test('sweep controller locks against double-taps, emits exact origin, swaps at 2
   assert.equal(controller.isTransitioning(), false);
   assert.equal(swapCount, 1);
   assert.equal(events.at(-1)?.active, false);
-  assert.equal(events.at(-1)?.tint, 'blue');
 
   // Next navigation works cleanly once unlocked (defaults to center when origin omitted)
   const fallbackOrigins: ResolvedSweepOrigin[] = [];
   const nextStarted = controller.navigateWithSweep({
-    tint: 'monochrome',
     onSwap: (resolved) => {
       secondSwapCount += 1;
       fallbackOrigins.push(resolved);

@@ -1,5 +1,3 @@
-import type { SweepTint } from '../types/lockin';
-
 /**
  * Single Motion Token System for LockIn 27.
  * All UI animations, springs, panels, and full-screen sweeps reference these tokens.
@@ -49,39 +47,11 @@ export const DRAWER_RIGHT_VARIANTS = {
   exit: { opacity: 0, x: 28 },
 } as const;
 
-export interface SweepTintSpec {
-  id: SweepTint;
-  label: string;
-  primary: string;
-  secondary: string;
-  core: string;
-  waveColors: readonly [string, string, string, string];
-  flareGlowPrimary: string;
-  flareGlowSecondary: string;
-  veilTint: string;
-}
-
-export const SWEEP_TINT_PRESETS: Record<SweepTint, SweepTintSpec> = {
-  monochrome: {
-    id: 'monochrome',
-    label: 'Monochrome',
-    primary: '#FFFFFF',
-    secondary: '#A1A1AA',
-    core: '#FFFFFF',
-    waveColors: ['#18181B', '#71717A', '#D4D4D8', '#FFFFFF'],
-    flareGlowPrimary: 'rgba(255, 255, 255, 0.28)',
-    flareGlowSecondary: 'rgba(161, 161, 170, 0.16)',
-    veilTint: 'rgba(255, 255, 255, 0.14)',
-  },
-  blue: {
-    id: 'blue',
-    label: 'Blue Lens',
-    primary: '#38BDF8',
-    secondary: '#0EA5E9',
-    core: '#FFFFFF',
-    waveColors: ['#0C4A6E', '#0EA5E9', '#38BDF8', '#FFFFFF'],
-    flareGlowPrimary: 'rgba(56, 189, 248, 0.34)',
-    flareGlowSecondary: 'rgba(14, 165, 233, 0.18)',
-    veilTint: 'rgba(56, 189, 248, 0.16)',
-  },
+export const MONOCHROME_SWEEP_PALETTE = {
+  primary: '#FFFFFF',
+  secondary: '#A1A1AA',
+  core: '#FFFFFF',
+  flareGlowPrimary: 'rgba(255, 255, 255, 0.28)',
+  flareGlowSecondary: 'rgba(161, 161, 170, 0.16)',
+  veilTint: 'rgba(255, 255, 255, 0.14)',
 } as const;

@@ -1,9 +1,4 @@
-import {
-  SWEEP_MIDPOINT_MS,
-  SWEEP_TINT_PRESETS,
-  SWEEP_TOTAL_MS,
-} from './motion';
-import type { SweepTint } from '../types/lockin';
+import { SWEEP_MIDPOINT_MS, SWEEP_TOTAL_MS } from './motion';
 
 export interface SweepRectLike {
   left: number;
@@ -35,7 +30,6 @@ export interface SweepVisualState {
   originX: number;
   originY: number;
   diameter: number;
-  tint: SweepTint;
   seq: number;
 }
 
@@ -47,7 +41,6 @@ let currentState: SweepVisualState = {
   originX: 0,
   originY: 0,
   diameter: 0,
-  tint: 'monochrome',
   seq: 0,
 };
 
@@ -153,23 +146,6 @@ export function resolveSweepOrigin(
   };
 }
 
-/**
- * Syncs CSS custom properties for the active sweep transition tint on :root.
- * Keeps the rest of the UI strictly pure monochrome.
- */
-export function applySweepTintCssVars(tint: SweepTint): void {
-  if (typeof document === 'undefined') return;
-  const spec = SWEEP_TINT_PRESETS[tint] ?? SWEEP_TINT_PRESETS.monochrome;
-  const root = document.documentElement.style;
-  root.setProperty('--sweep-primary', spec.primary);
-  root.setProperty('--sweep-secondary', spec.secondary);
-  root.setProperty('--sweep-core', spec.core);
-  root.setProperty('--sweep-glow-primary', spec.flareGlowPrimary);
-  root.setProperty('--sweep-glow-secondary', spec.flareGlowSecondary);
-  root.setProperty('--sweep-veil', spec.veilTint);
-  document.documentElement.setAttribute('data-sweep-tint', spec.id);
-}
-
 export interface SweepControllerOptions {
   schedule?: (fn: () => void, ms: number) => number;
   clearSchedule?: (id: number) => void;
@@ -179,17 +155,16 @@ export interface SweepControllerOptions {
 
 export interface NavigateWithSweepRequest {
   origin?: SweepOriginInput;
-  tint?: SweepTint;
   onSwap: (resolvedOrigin: ResolvedSweepOrigin) => void;
 }
 
 /**
- * Pure GPU-only radial view-transition controller (zero WebGL2 refraction pass,
+ * Pure GPU-only monochrome radial view-transition controller (zero WebGL2 refraction pass,
  * zero DOM snapshotting, zero layout thrash).
  *
  * - Locks against double-taps via isTransitioning.
  * - Resolves exact button center (originX, originY) & farthest-corner diameter.
- * - Expands radial liquid lens ring smoothly over 520ms (cubic-bezier(0.22, 1, 0.36, 1)).
+ * - Expands pure monochrome silver/white radial liquid lens ring smoothly over 520ms.
  * - Swaps React view cleanly at ~220ms and unlocks at 520ms.
  */
 export function createSweepController(opts: SweepControllerOptions = {}) {
@@ -229,7 +204,6 @@ export function createSweepController(opts: SweepControllerOptions = {}) {
   const navigateWithSweep = (req: NavigateWithSweepRequest): boolean => {
     if (isTransitioning) return false;
 
-    const tint: SweepTint = req.tint ?? 'monochrome';
     const resolved = resolveSweepOrigin(req.origin, opts.getViewport?.());
 
     if ((typeof window === 'undefined' && !opts.schedule) || isReducedMotion()) {
@@ -239,13 +213,11 @@ export function createSweepController(opts: SweepControllerOptions = {}) {
 
     isTransitioning = true;
     seq += 1;
-    applySweepTintCssVars(tint);
     notify({
       active: true,
       originX: resolved.originX,
       originY: resolved.originY,
       diameter: resolved.diameter,
-      tint,
       seq,
     });
 
@@ -270,7 +242,6 @@ export function createSweepController(opts: SweepControllerOptions = {}) {
         originX: resolved.originX,
         originY: resolved.originY,
         diameter: resolved.diameter,
-        tint,
         seq,
       });
     }, SWEEP_TOTAL_MS);
@@ -289,7 +260,6 @@ export function createSweepController(opts: SweepControllerOptions = {}) {
         originX: 0,
         originY: 0,
         diameter: 0,
-        tint: 'monochrome',
         seq,
       });
     },

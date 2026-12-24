@@ -12,10 +12,6 @@ export type AudioSourceMode = 'ambient' | 'spotify';
 
 export type SpotifyTier = 'premium' | 'free' | 'disconnected';
 
-export type SweepTint = 'monochrome' | 'blue';
-
-export type BackgroundMode = 'fluid' | 'galaxy';
-
 export type ErrorTag = 'Concept Gap' | 'Silly Mistake' | 'Time Pressure' | 'Calculation';
 
 export type McqOptionNumber = 1 | 2 | 3 | 4 | 5;
@@ -196,7 +192,10 @@ export interface BookPageIndexEntry {
   updatedAt: string;
 }
 
+export type HomeCardSectionId = 'countdown' | 'analytics' | 'todos';
+
 export interface HomeCardsConfig {
+  countdown: boolean;
   workedHours: boolean;
   heatmap: boolean;
   todos: boolean;
@@ -215,14 +214,12 @@ export interface AppSettings {
   spotifyAutoSync: boolean;
   /** Render Spotify album art desaturated monochrome inside Study Mode pill */
   spotifyMonochromeArt: boolean;
-  /** Full-screen sweepPage transition tint: defaults to monochrome */
-  sweepTint: SweepTint;
-  /** Ambient background mode: defaults to fluid monochrome shader */
-  bgMode: BackgroundMode;
   /** Optional desktop-only monochrome wireframe cursor spaceship */
   cursorShip: boolean;
   /** Visibility toggles for Home Dashboard cards */
   homeCards: HomeCardsConfig;
+  /** Custom display order for reorderable Home Dashboard sections below pinned Subjects */
+  homeCardOrder: HomeCardSectionId[];
 }
 
 export interface LockInBackupPayload {

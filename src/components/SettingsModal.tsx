@@ -31,11 +31,15 @@ import {
   launchSpotifyPlaylistDeepLink,
   parseSpotifyPlaylistInput,
 } from '../lib/spotify';
+import {
+  DEFAULT_HOME_CARD_ORDER,
+  reorderHomeCardSection,
+  sanitizeHomeCardOrder,
+} from '../lib/storage';
 import type {
   AppSettings,
-  BackgroundMode,
+  HomeCardSectionId,
   PinnedPlaylist,
-  SweepTint,
   TopicMedium,
 } from '../types/lockin';
 
@@ -181,9 +185,9 @@ export function SettingsModal({
             animate="visible"
             exit="exit"
             transition={TRANSITION_PANEL}
-            className="obsidian-glass max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[28px] p-6 sm:p-7 will-change-transform"
+            className="obsidian-glass flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-[28px] will-change-transform"
           >
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] px-6 py-4 sm:px-7 sm:py-5">
               <h2 id="settings-modal-title" className="text-xl font-bold tracking-tight text-white">
                 Settings
               </h2>
@@ -197,7 +201,7 @@ export function SettingsModal({
               </button>
             </div>
 
-            <div className="mt-6 space-y-5">
+            <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 sm:px-7 sm:py-6">
               {/* 1. Syllabus unit medium */}
               <div className="flex items-center justify-between gap-4">
                 <div>
@@ -220,51 +224,7 @@ export function SettingsModal({
                 />
               </div>
 
-              {/* 2. Sweep Transition Tint */}
-              <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
-                <div>
-                  <p className="text-sm font-medium text-white">Sweep Transition Tint</p>
-                  <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                    Optical wave &amp; flare tint for page sweeps.
-                  </p>
-                </div>
-                <MonochromeTabs
-                  aria-label="Sweep transition tint"
-                  value={settings.sweepTint}
-                  onValueChange={(v) =>
-                    onUpdateSettings({ sweepTint: v as SweepTint })
-                  }
-                  size="sm"
-                  options={[
-                    { value: 'monochrome', label: 'Monochrome' },
-                    { value: 'blue', label: 'Blue Lens' },
-                  ]}
-                />
-              </div>
-
-              {/* 3. Background Mode */}
-              <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
-                <div>
-                  <p className="text-sm font-medium text-white">Background Mode</p>
-                  <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                    Fluid monochrome waves or deep-space starfield.
-                  </p>
-                </div>
-                <MonochromeTabs
-                  aria-label="Background mode"
-                  value={settings.bgMode}
-                  onValueChange={(v) =>
-                    onUpdateSettings({ bgMode: v as BackgroundMode })
-                  }
-                  size="sm"
-                  options={[
-                    { value: 'fluid', label: 'Fluid' },
-                    { value: 'galaxy', label: 'Galaxy' },
-                  ]}
-                />
-              </div>
-
-              {/* 4. Cursor Spaceship (desktop pointer only) */}
+              {/* 2. Cursor Spaceship (desktop pointer only) */}
               <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
                 <div>
                   <p className="text-sm font-medium text-white">Cursor Spaceship</p>
@@ -286,79 +246,243 @@ export function SettingsModal({
                 />
               </div>
 
-              {/* 5. Home Dashboard Cards */}
+              {/* 3. Home Dashboard Cards (Reorderable below pinned Subjects) */}
               <div
                 ref={homeCardsSectionRef}
                 data-testid="settings-home-cards-section"
-                className={`border-t border-white/[0.08] pt-5 ${
+                className={
                   focusSection === 'homeCards'
-                    ? 'rounded-2xl bg-white/[0.03] px-3.5 pb-3.5 -mx-3.5 border border-white/14'
-                    : ''
-                }`}
+                    ? 'rounded-2xl border border-white/14 bg-white/[0.03] p-3.5'
+                    : 'border-t border-white/[0.08] pt-5'
+                }
               >
-                <div className="flex items-center gap-2">
-                  <LayoutGrid className="h-4 w-4 text-[#A1A1AA]" />
-                  <p className="text-sm font-medium text-white">Home Dashboard Cards</p>
-                </div>
-                <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                  Choose which cards appear below the countdown and subject buttons.
-                </p>
+                {(() => {
+                  const orderedCards = sanitizeHomeCardOrder(settings.homeCardOrder);
+                  const isDefaultOrder = orderedCards.every(
+                    (id, idx) => id === DEFAULT_HOME_CARD_ORDER[idx],
+                  );
+                  const moveCard = (id: HomeCardSectionId, dir: 'up' | 'down') => {
+                    const nextOrder = reorderHomeCardSection(orderedCards, id, dir);
+                    onUpdateSettings({ homeCardOrder: nextOrder });
+                  };
 
-                <div className="mt-3.5 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-[#E4E4E7]">Worked Hours Graph</span>
-                    <MonochromeTabs
-                      aria-label="Show Worked Hours Graph on Home Dashboard"
-                      value={settings.homeCards.workedHours ? 'on' : 'off'}
-                      onValueChange={(v) =>
-                        onUpdateSettings({
-                          homeCards: { ...settings.homeCards, workedHours: v === 'on' },
-                        })
-                      }
-                      size="sm"
-                      options={[
-                        { value: 'off', label: 'Off' },
-                        { value: 'on', label: 'On' },
-                      ]}
-                    />
-                  </div>
+                  return (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <LayoutGrid className="h-4 w-4 text-[#A1A1AA]" />
+                          <p className="text-sm font-medium text-white">Home Dashboard Cards</p>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="reset-home-card-order-btn"
+                          disabled={isDefaultOrder}
+                          onClick={() =>
+                            onUpdateSettings({ homeCardOrder: [...DEFAULT_HOME_CARD_ORDER] })
+                          }
+                          className="text-[11px] font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:text-white disabled:cursor-default disabled:opacity-35"
+                        >
+                          Reset Order
+                        </button>
+                      </div>
+                      <p className="mt-0.5 text-xs text-[#A1A1AA]">
+                        Subjects stay pinned at the top. Reorder or toggle the sections below.
+                      </p>
 
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-[#E4E4E7]">Consistency Heatmap</span>
-                    <MonochromeTabs
-                      aria-label="Show Consistency Heatmap on Home Dashboard"
-                      value={settings.homeCards.heatmap ? 'on' : 'off'}
-                      onValueChange={(v) =>
-                        onUpdateSettings({
-                          homeCards: { ...settings.homeCards, heatmap: v === 'on' },
-                        })
-                      }
-                      size="sm"
-                      options={[
-                        { value: 'off', label: 'Off' },
-                        { value: 'on', label: 'On' },
-                      ]}
-                    />
-                  </div>
+                      <div className="mt-3.5 space-y-2.5" data-testid="settings-home-card-order-list">
+                        {orderedCards.map((sectionId, idx) => {
+                          const canMoveUp = idx > 0;
+                          const canMoveDown = idx < orderedCards.length - 1;
 
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-[#E4E4E7]">To-Do List</span>
-                    <MonochromeTabs
-                      aria-label="Show To-Do List on Home Dashboard"
-                      value={settings.homeCards.todos ? 'on' : 'off'}
-                      onValueChange={(v) =>
-                        onUpdateSettings({
-                          homeCards: { ...settings.homeCards, todos: v === 'on' },
-                        })
-                      }
-                      size="sm"
-                      options={[
-                        { value: 'off', label: 'Off' },
-                        { value: 'on', label: 'On' },
-                      ]}
-                    />
-                  </div>
-                </div>
+                          if (sectionId === 'countdown') {
+                            return (
+                              <div
+                                key="countdown"
+                                data-testid="settings-card-row-countdown"
+                                className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-2"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={!canMoveUp}
+                                      onClick={() => moveCard('countdown', 'up')}
+                                      aria-label="Move Exam Countdown up"
+                                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
+                                    >
+                                      <ArrowUp className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!canMoveDown}
+                                      onClick={() => moveCard('countdown', 'down')}
+                                      aria-label="Move Exam Countdown down"
+                                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
+                                    >
+                                      <ArrowDown className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                  <span className="truncate text-xs font-medium text-[#E4E4E7]">
+                                    Exam Countdown
+                                  </span>
+                                </div>
+                                <MonochromeTabs
+                                  aria-label="Show Exam Countdown on Home Dashboard"
+                                  value={settings.homeCards.countdown ? 'on' : 'off'}
+                                  onValueChange={(v) =>
+                                    onUpdateSettings({
+                                      homeCards: { ...settings.homeCards, countdown: v === 'on' },
+                                    })
+                                  }
+                                  size="sm"
+                                  options={[
+                                    { value: 'off', label: 'Off' },
+                                    { value: 'on', label: 'On' },
+                                  ]}
+                                />
+                              </div>
+                            );
+                          }
+
+                          if (sectionId === 'analytics') {
+                            return (
+                              <div
+                                key="analytics"
+                                data-testid="settings-card-row-analytics"
+                                className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-2"
+                              >
+                                <div className="flex items-center justify-between gap-2.5">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        disabled={!canMoveUp}
+                                        onClick={() => moveCard('analytics', 'up')}
+                                        aria-label="Move Analytics Row up"
+                                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
+                                      >
+                                        <ArrowUp className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={!canMoveDown}
+                                        onClick={() => moveCard('analytics', 'down')}
+                                        aria-label="Move Analytics Row down"
+                                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
+                                      >
+                                        <ArrowDown className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                    <span className="truncate text-xs font-medium text-[#E4E4E7]">
+                                      Analytics Row
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] text-[#71717A]">Side-by-side</span>
+                                </div>
+
+                                <div className="mt-2 space-y-2 border-t border-white/[0.06] pt-2 pl-2">
+                                  <div className="flex items-center justify-between gap-3">
+                                    <span className="text-xs text-[#A1A1AA]">
+                                      Worked Hours Graph
+                                    </span>
+                                    <MonochromeTabs
+                                      aria-label="Show Worked Hours Graph on Home Dashboard"
+                                      value={settings.homeCards.workedHours ? 'on' : 'off'}
+                                      onValueChange={(v) =>
+                                        onUpdateSettings({
+                                          homeCards: {
+                                            ...settings.homeCards,
+                                            workedHours: v === 'on',
+                                          },
+                                        })
+                                      }
+                                      size="sm"
+                                      options={[
+                                        { value: 'off', label: 'Off' },
+                                        { value: 'on', label: 'On' },
+                                      ]}
+                                    />
+                                  </div>
+
+                                  <div className="flex items-center justify-between gap-3">
+                                    <span className="text-xs text-[#A1A1AA]">
+                                      Consistency Heatmap
+                                    </span>
+                                    <MonochromeTabs
+                                      aria-label="Show Consistency Heatmap on Home Dashboard"
+                                      value={settings.homeCards.heatmap ? 'on' : 'off'}
+                                      onValueChange={(v) =>
+                                        onUpdateSettings({
+                                          homeCards: {
+                                            ...settings.homeCards,
+                                            heatmap: v === 'on',
+                                          },
+                                        })
+                                      }
+                                      size="sm"
+                                      options={[
+                                        { value: 'off', label: 'Off' },
+                                        { value: 'on', label: 'On' },
+                                      ]}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div
+                              key="todos"
+                              data-testid="settings-card-row-todos"
+                              className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-2"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={!canMoveUp}
+                                    onClick={() => moveCard('todos', 'up')}
+                                    aria-label="Move To-Do List up"
+                                    className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
+                                  >
+                                    <ArrowUp className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!canMoveDown}
+                                    onClick={() => moveCard('todos', 'down')}
+                                    aria-label="Move To-Do List down"
+                                    className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white disabled:opacity-25"
+                                  >
+                                    <ArrowDown className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                                <span className="truncate text-xs font-medium text-[#E4E4E7]">
+                                  To-Do List
+                                </span>
+                              </div>
+                              <MonochromeTabs
+                                aria-label="Show To-Do List on Home Dashboard"
+                                value={settings.homeCards.todos ? 'on' : 'off'}
+                                onValueChange={(v) =>
+                                  onUpdateSettings({
+                                    homeCards: { ...settings.homeCards, todos: v === 'on' },
+                                  })
+                                }
+                                size="sm"
+                                options={[
+                                  { value: 'off', label: 'Off' },
+                                  { value: 'on', label: 'On' },
+                                ]}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               {/* 6. Editable 2027 A/L Exam Date */}

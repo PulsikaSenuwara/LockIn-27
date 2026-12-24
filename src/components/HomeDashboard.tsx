@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ArrowUpRight, Music2, Settings, SlidersHorizontal, X } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import { WorkedHoursChart } from './WorkedHoursChart';
@@ -10,7 +10,9 @@ import {
   saveSpotifyBannerDismissed,
   shouldShowSpotifyConnectBanner,
 } from '../lib/spotify';
+import { sanitizeHomeCardOrder } from '../lib/storage';
 import type {
+  HomeCardSectionId,
   HomeCardsConfig,
   SpotifyTier,
   StudySession,
@@ -26,6 +28,7 @@ import {
 interface HomeDashboardProps {
   examDate: string;
   homeCards: HomeCardsConfig;
+  homeCardOrder: readonly HomeCardSectionId[];
   sessions: readonly StudySession[];
   todos: readonly TodoItem[];
   spotifyTier: SpotifyTier;
@@ -42,6 +45,7 @@ interface HomeDashboardProps {
 export function HomeDashboard({
   examDate,
   homeCards,
+  homeCardOrder,
   sessions,
   todos,
   spotifyTier,
@@ -71,10 +75,91 @@ export function HomeDashboard({
       .filter((s) => s.subject === subject)
       .reduce((acc, s) => acc + s.durationSeconds / 60, 0);
 
+  const showCountdown = homeCards.countdown;
   const showWorkedHours = homeCards.workedHours;
   const showHeatmap = homeCards.heatmap;
   const showAnalyticsRow = showWorkedHours || showHeatmap;
   const showBothAnalytics = showWorkedHours && showHeatmap;
+  const orderedSections = sanitizeHomeCardOrder(homeCardOrder);
+
+  const renderSection = (sectionId: HomeCardSectionId): ReactNode => {
+    if (sectionId === 'countdown') {
+      if (!showCountdown) return null;
+      return (
+        <section
+          key="countdown"
+          aria-label="2027 A/L Exam Countdown"
+          data-testid="home-section-countdown"
+          className="mt-6 flex flex-col items-center justify-center py-6 text-center sm:py-9"
+        >
+          <p className="text-[11px] font-medium tracking-[0.2em] text-[#A1A1AA] uppercase">
+            2027 G.C.E. A/L Countdown
+          </p>
+          <div className="mt-3 flex items-baseline justify-center gap-3 sm:gap-4">
+            <RollingNumber
+              value={daysLeft}
+              ariaLabel={`${daysLeft} days until 2027 A/L exam`}
+              className="text-[clamp(4.75rem,13vw,8.75rem)] font-extrabold leading-none tracking-[-0.05em] text-white"
+            />
+            <span className="text-lg font-medium tracking-tight text-[#A1A1AA] sm:text-2xl">
+              days
+            </span>
+          </div>
+          <p className="mt-3.5 text-xs text-[#52525B] tabular-nums">
+            Target {examDate} · Asia/Colombo (+05:30)
+          </p>
+        </section>
+      );
+    }
+
+    if (sectionId === 'analytics') {
+      if (!showAnalyticsRow) return null;
+      return (
+        <section
+          key="analytics"
+          aria-label="Worked Hours and Consistency"
+          data-testid="home-section-analytics"
+          className={`mt-6 grid grid-cols-1 items-stretch gap-5 ${
+            showBothAnalytics ? 'lg:grid-cols-12' : ''
+          }`}
+        >
+          {showWorkedHours && (
+            <div
+              data-testid="home-worked-hours-slot"
+              className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
+            >
+              <WorkedHoursChart sessions={sessions} />
+            </div>
+          )}
+          {showHeatmap && (
+            <div
+              data-testid="home-heatmap-slot"
+              className={showBothAnalytics ? 'lg:col-span-5' : 'w-full'}
+            >
+              <ConsistencyHeatmapCard sessions={sessions} />
+            </div>
+          )}
+        </section>
+      );
+    }
+
+    if (!homeCards.todos) return null;
+    return (
+      <section
+        key="todos"
+        aria-label="To-Do"
+        data-testid="home-section-todos"
+        className="mt-6"
+      >
+        <TodoListCard
+          todos={todos}
+          onAdd={onAddTodo}
+          onToggle={onToggleTodo}
+          onDelete={onDeleteTodo}
+        />
+      </section>
+    );
+  };
 
   return (
     <main className="relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-5 pb-16 pt-6 sm:px-8 sm:pt-8">
@@ -150,31 +235,12 @@ export function HomeDashboard({
         </div>
       )}
 
-      {/* 1. Giant Bare 2027 A/L Exam Countdown (rolling odometer, no box) */}
+      {/* Permanently pinned at top: Three Big Subject Buttons — Biology · Chemistry · Physics */}
       <section
-        aria-label="2027 A/L Exam Countdown"
-        className="flex flex-col items-center justify-center pb-10 pt-10 text-center sm:pb-12 sm:pt-12"
+        aria-label="Subjects"
+        data-testid="home-subjects-pinned"
+        className="mt-7 sm:mt-9"
       >
-        <p className="text-[11px] font-medium tracking-[0.2em] text-[#A1A1AA] uppercase">
-          2027 G.C.E. A/L Countdown
-        </p>
-        <div className="mt-3 flex items-baseline justify-center gap-3 sm:gap-4">
-          <RollingNumber
-            value={daysLeft}
-            ariaLabel={`${daysLeft} days until 2027 A/L exam`}
-            className="text-[clamp(4.75rem,13vw,8.75rem)] font-extrabold leading-none tracking-[-0.05em] text-white"
-          />
-          <span className="text-lg font-medium tracking-tight text-[#A1A1AA] sm:text-2xl">
-            days
-          </span>
-        </div>
-        <p className="mt-3.5 text-xs text-[#52525B] tabular-nums">
-          Target {examDate} · Asia/Colombo (+05:30)
-        </p>
-      </section>
-
-      {/* 2. Three Big Subject Buttons directly below countdown — Biology · Chemistry · Physics */}
-      <section aria-label="Subjects">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {SUBJECT_LIST.map((subject) => {
             const mins = subjectMinutes(subject.id);
@@ -210,45 +276,10 @@ export function HomeDashboard({
         </div>
       </section>
 
-      {/* 3. Side-by-side Analytics Row: Worked Hours Graph (left) + Consistency Heatmap (right); single visible card expands full width */}
-      {showAnalyticsRow && (
-        <section
-          aria-label="Worked Hours and Consistency"
-          data-testid="home-analytics-row"
-          className={`mt-6 grid grid-cols-1 items-stretch gap-5 ${
-            showBothAnalytics ? 'lg:grid-cols-12' : ''
-          }`}
-        >
-          {showWorkedHours && (
-            <div
-              data-testid="home-worked-hours-slot"
-              className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
-            >
-              <WorkedHoursChart sessions={sessions} />
-            </div>
-          )}
-          {showHeatmap && (
-            <div
-              data-testid="home-heatmap-slot"
-              className={showBothAnalytics ? 'lg:col-span-5' : 'w-full'}
-            >
-              <ConsistencyHeatmapCard sessions={sessions} />
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* 4. Simple To-Do List */}
-      {homeCards.todos && (
-        <section aria-label="To-Do" className="mt-6">
-          <TodoListCard
-            todos={todos}
-            onAdd={onAddTodo}
-            onToggle={onToggleTodo}
-            onDelete={onDeleteTodo}
-          />
-        </section>
-      )}
+      {/* Reorderable dashboard sections below pinned Subjects (Countdown · Analytics · To-Do) */}
+      <div data-testid="home-reorderable-sections">
+        {orderedSections.map((sectionId) => renderSection(sectionId))}
+      </div>
     </main>
   );
 }

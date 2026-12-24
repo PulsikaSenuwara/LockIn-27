@@ -2,10 +2,10 @@ import type {
   AmbientPresetId,
   AppSettings,
   AudioSourceMode,
-  BackgroundMode,
   BookPageIndexEntry,
   BookVaultEntry,
   ErrorTag,
+  HomeCardSectionId,
   LockInBackupPayload,
   LockInStoreState,
   McqAttempt,
@@ -19,7 +19,6 @@ import type {
   StudyPresetId,
   StudySession,
   SubjectId,
-  SweepTint,
   TodoItem,
   TopicMedium,
   UnitProgressRecord,
@@ -45,6 +44,12 @@ export const STORAGE_KEYS = {
   app_settings: `${STORAGE_PREFIX}app_settings`,
 } as const;
 
+export const DEFAULT_HOME_CARD_ORDER: readonly HomeCardSectionId[] = [
+  'countdown',
+  'analytics',
+  'todos',
+] as const;
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   topicMedium: 'en',
   hasSelectedMedium: false,
@@ -54,14 +59,14 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   audioSource: 'ambient',
   spotifyAutoSync: false,
   spotifyMonochromeArt: true,
-  sweepTint: 'monochrome',
-  bgMode: 'fluid',
   cursorShip: false,
   homeCards: {
+    countdown: true,
     workedHours: true,
     heatmap: true,
     todos: true,
   },
+  homeCardOrder: [...DEFAULT_HOME_CARD_ORDER],
 };
 
 const VALID_SUBJECTS = new Set<SubjectId>(['biology', 'chemistry', 'physics']);
@@ -75,8 +80,7 @@ const VALID_STUDY_PRESETS = new Set<StudyPresetId>([
   'mcq2h',
   'essay3h',
 ]);
-const VALID_SWEEP_TINTS = new Set<SweepTint>(['monochrome', 'blue']);
-const VALID_BG_MODES = new Set<BackgroundMode>(['fluid', 'galaxy']);
+const VALID_HOME_CARD_SECTIONS = new Set<HomeCardSectionId>(DEFAULT_HOME_CARD_ORDER);
 const VALID_UNIT_STATUSES = new Set<UnitStatus>(['Weak', 'Rusty', 'Revising', 'Solid']);
 const VALID_ERROR_TAGS = new Set<ErrorTag>([
   'Concept Gap',
@@ -88,6 +92,43 @@ const VALID_PAPER_TYPES = new Set<PaperLogType>([
   'Paper I (MCQ)',
   'Paper II (Essay / Structured)',
 ]);
+
+export function sanitizeHomeCardOrder(raw: unknown): HomeCardSectionId[] {
+  const out: HomeCardSectionId[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (
+        typeof item === 'string' &&
+        VALID_HOME_CARD_SECTIONS.has(item as HomeCardSectionId) &&
+        !out.includes(item as HomeCardSectionId)
+      ) {
+        out.push(item as HomeCardSectionId);
+      }
+    }
+  }
+  for (const fallbackId of DEFAULT_HOME_CARD_ORDER) {
+    if (!out.includes(fallbackId)) {
+      out.push(fallbackId);
+    }
+  }
+  return out;
+}
+
+export function reorderHomeCardSection(
+  order: readonly HomeCardSectionId[],
+  id: HomeCardSectionId,
+  direction: 'up' | 'down',
+): HomeCardSectionId[] {
+  const normalized = sanitizeHomeCardOrder(order);
+  const idx = normalized.indexOf(id);
+  if (idx === -1) return normalized;
+  const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= normalized.length) return normalized;
+  const next = [...normalized];
+  const [moved] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, moved);
+  return next;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -133,12 +174,6 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
   const ambientVolume = Number.isFinite(rawVolume)
     ? Math.min(1, Math.max(0, rawVolume))
     : DEFAULT_APP_SETTINGS.ambientVolume;
-  const sweepTint: SweepTint = VALID_SWEEP_TINTS.has(rec.sweepTint as SweepTint)
-    ? (rec.sweepTint as SweepTint)
-    : DEFAULT_APP_SETTINGS.sweepTint;
-  const bgMode: BackgroundMode = VALID_BG_MODES.has(rec.bgMode as BackgroundMode)
-    ? (rec.bgMode as BackgroundMode)
-    : DEFAULT_APP_SETTINGS.bgMode;
   const cursorShip =
     typeof rec.cursorShip === 'boolean' ? rec.cursorShip : DEFAULT_APP_SETTINGS.cursorShip;
   const audioSource: AudioSourceMode = VALID_AUDIO_SOURCES.has(rec.audioSource as AudioSourceMode)
@@ -155,6 +190,10 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
 
   const rawHomeCards = isRecord(rec.homeCards) ? rec.homeCards : {};
   const homeCards = {
+    countdown:
+      typeof rawHomeCards.countdown === 'boolean'
+        ? rawHomeCards.countdown
+        : DEFAULT_APP_SETTINGS.homeCards.countdown,
     workedHours:
       typeof rawHomeCards.workedHours === 'boolean'
         ? rawHomeCards.workedHours
@@ -168,6 +207,7 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
         ? rawHomeCards.todos
         : DEFAULT_APP_SETTINGS.homeCards.todos,
   };
+  const homeCardOrder = sanitizeHomeCardOrder(rec.homeCardOrder);
 
   return {
     topicMedium,
@@ -178,10 +218,9 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     audioSource,
     spotifyAutoSync,
     spotifyMonochromeArt,
-    sweepTint,
-    bgMode,
     cursorShip,
     homeCards,
+    homeCardOrder,
   };
 }
 

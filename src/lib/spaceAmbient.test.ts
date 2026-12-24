@@ -14,8 +14,8 @@ import {
 } from './spaceAmbient';
 import { DEFAULT_APP_SETTINGS } from './storage';
 
-test('app_settings defaults bgMode to fluid and cursorShip to false', () => {
-  assert.equal(DEFAULT_APP_SETTINGS.bgMode, 'fluid');
+test('app_settings locks background to galaxy (no bgMode option) and defaults cursorShip to false', () => {
+  assert.equal('bgMode' in DEFAULT_APP_SETTINGS, false);
   assert.equal(DEFAULT_APP_SETTINGS.cursorShip, false);
 });
 

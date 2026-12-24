@@ -9,9 +9,18 @@ interface SlideToConfirmProps {
   'aria-label'?: string;
 }
 
+const CONFIRM_THRESHOLD = 0.85;
+const THUMB_SIZE_PX = 44;
+const TRACK_INSET_PX = 4;
+const CONFIRM_SNAP_DELAY_MS = 180;
+
 /**
- * Ultra-lightweight pure-CSS + pointer-events monochrome slide-to-confirm track.
- * Zero WebGL, zero ResizeObserver/MutationObserver, zero third-party UI SDK overhead.
+ * Tactile monochrome liquid-silver SlideToConfirm pill (pure GPU CSS + pointer events).
+ * - Zero WebGL, zero SVG filters, zero backdrop-filter, zero ResizeObserver.
+ * - Recessed matte-obsidian capsule track with subtle top/bottom depth shadow.
+ * - Animated metallic-silver shimmer across label that fades out cleanly while dragging.
+ * - Luminous silver/white progress trail expanding behind the thumb via compositor transform.
+ * - Sculpted glossy white thumb with springy snap-back (< 85%) and crisp completion snap (>= 85%).
  */
 export function SlideToConfirm({
   children,
@@ -24,29 +33,63 @@ export function SlideToConfirm({
   const knobRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const pointerIdRef = useRef<number | null>(null);
-  const maxTravelRef = useRef(0);
+  const maxTravelRef = useRef(216);
   const startXRef = useRef(0);
   const progressRef = useRef(0);
   const confirmedRef = useRef(false);
+  const confirmTimerRef = useRef<number | null>(null);
 
   const [dragging, setDragging] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [translateX, setTranslateX] = useState(0);
   const [progress, setProgress] = useState(0);
 
-  const commitConfirm = () => {
+  const triggerHaptic = () => {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(12);
+      }
+    } catch {
+      // Ignore unsupported vibration environments
+    }
+  };
+
+  const commitConfirm = (immediate = false) => {
     if (confirmedRef.current) return;
     confirmedRef.current = true;
+    const track = trackRef.current;
+    const knob = knobRef.current;
+    if (track && knob) {
+      maxTravelRef.current = Math.max(
+        1,
+        track.clientWidth - knob.clientWidth - TRACK_INSET_PX * 2,
+      );
+    }
     setConfirmed(true);
     setDragging(false);
+    setTranslateX(maxTravelRef.current);
     setProgress(1);
-    onConfirm();
+    triggerHaptic();
+
+    if (immediate) {
+      onConfirm();
+      return;
+    }
+
+    confirmTimerRef.current = window.setTimeout(() => {
+      confirmTimerRef.current = null;
+      onConfirm();
+    }, CONFIRM_SNAP_DELAY_MS);
   };
 
   useEffect(() => {
     return () => {
       draggingRef.current = false;
       pointerIdRef.current = null;
+      if (confirmTimerRef.current !== null) {
+        window.clearTimeout(confirmTimerRef.current);
+        confirmTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -56,7 +99,10 @@ export function SlideToConfirm({
     const knob = knobRef.current;
     if (!track || !knob) return;
 
-    const maxTravel = Math.max(1, track.clientWidth - knob.clientWidth - 8);
+    const maxTravel = Math.max(
+      1,
+      track.clientWidth - knob.clientWidth - TRACK_INSET_PX * 2,
+    );
     maxTravelRef.current = maxTravel;
     startXRef.current = e.clientX;
     draggingRef.current = true;
@@ -94,9 +140,8 @@ export function SlideToConfirm({
       // Safe fallback
     }
 
-    if (progressRef.current >= 0.82) {
-      setTranslateX(maxTravelRef.current);
-      commitConfirm();
+    if (progressRef.current >= CONFIRM_THRESHOLD) {
+      commitConfirm(false);
     } else {
       progressRef.current = 0;
       setTranslateX(0);
@@ -104,63 +149,103 @@ export function SlideToConfirm({
     }
   };
 
+  const atThreshold = confirmed || progress >= CONFIRM_THRESHOLD;
+  const labelOpacity = confirmed ? 1 : Math.max(0, 1 - progress * 1.45);
+  const trailActive = confirmed || progress > 0.01;
+  // Expand trail smoothly behind the thumb using GPU-only translate3d
+  const trailTranslatePx = confirmed
+    ? 0
+    : -(maxTravelRef.current - translateX);
+
   return (
     <div
       ref={trackRef}
       role="button"
       tabIndex={0}
       aria-label={ariaLabel}
+      data-testid="slide-to-confirm"
+      data-confirmed={confirmed ? 'true' : 'false'}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          commitConfirm();
+          commitConfirm(true);
         }
       }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
-      className={`relative flex h-12 w-full select-none items-center overflow-hidden rounded-full border border-white/15 bg-white/[0.04] p-1 touch-none cursor-grab active:cursor-grabbing ${className}`}
+      className={`slide-confirm-track relative flex h-[54px] w-full select-none items-center overflow-hidden rounded-full p-1 touch-none cursor-grab active:cursor-grabbing transition-[border-color] duration-[180ms] ${
+        atThreshold ? 'border-white/35' : ''
+      } ${className}`}
     >
-      {/* Subtle monochrome fill track */}
+      {/* Luminous liquid-silver progress trail expanding behind the thumb (compositor-only transform + opacity) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 bg-white/15"
-        style={{
-          width: confirmed ? '100%' : `${Math.round(progress * 100)}%`,
-          transition: dragging ? 'none' : 'width 180ms cubic-bezier(0.22, 1, 0.36, 1)',
-        }}
-      />
+        className="pointer-events-none absolute inset-[3px] overflow-hidden rounded-full"
+      >
+        <div
+          className="slide-confirm-trail h-full w-full rounded-full will-change-transform"
+          style={{
+            opacity: confirmed ? 0.92 : trailActive ? 0.35 + progress * 0.65 : 0,
+            transform: `translate3d(${trailTranslatePx}px, 0, 0)`,
+            transition: dragging
+              ? 'none'
+              : confirmed
+                ? 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease'
+                : 'transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 220ms ease',
+          }}
+        />
+      </div>
 
-      {/* Centered prompt label */}
+      {/* Centered metallic-silver shimmer label (fades smoothly while dragging) */}
       <span
-        className="pointer-events-none relative z-10 w-full pl-9 pr-4 text-center text-xs font-medium tracking-wide text-[#A1A1AA]"
-        style={{ opacity: confirmed ? 1 : Math.max(0.25, 1 - progress * 0.9) }}
+        className="pointer-events-none relative z-10 w-full pl-11 pr-4 text-center text-xs font-semibold tracking-[0.03em] whitespace-nowrap"
+        style={{
+          opacity: labelOpacity,
+          transition: dragging ? 'none' : 'opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
       >
         {confirmed ? (
-          <span className="inline-flex items-center gap-1.5 text-white">
-            <Check className="h-3.5 w-3.5" />
+          <span className="inline-flex items-center justify-center gap-1.5 text-white">
+            <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
             <span>{successLabel}</span>
           </span>
         ) : (
-          children
+          <span className="slide-confirm-shimmer">{children}</span>
         )}
       </span>
 
-      {/* Monochrome thumb knob */}
+      {/* Sculpted glossy monochrome thumb */}
       <div
         ref={knobRef}
         aria-hidden="true"
-        className="pointer-events-none absolute left-1 top-1 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#0A0A0C] shadow-sm"
+        data-testid="slide-to-confirm-thumb"
+        className="slide-confirm-thumb pointer-events-none absolute left-1 top-1 z-20 flex items-center justify-center rounded-full text-[#0A0A0C] will-change-transform"
         style={{
-          transform: `translate3d(${confirmed ? 0 : translateX}px, 0, 0)`,
-          opacity: confirmed ? 0 : 1,
+          width: `${THUMB_SIZE_PX}px`,
+          height: `${THUMB_SIZE_PX}px`,
+          transform: `translate3d(${translateX}px, 0, 0) scale(${
+            confirmed ? 0.96 : dragging ? 1.06 : 1
+          })`,
           transition: dragging
             ? 'none'
-            : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease',
+            : confirmed
+              ? 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)'
+              : 'transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1)',
         }}
       >
-        <ChevronRight className="h-4 w-4" />
+        {atThreshold ? (
+          <Check className="h-4 w-4 text-[#0A0A0C]" strokeWidth={2.6} />
+        ) : (
+          <ChevronRight
+            className="h-4 w-4 text-[#0A0A0C] transition-transform duration-150"
+            strokeWidth={2.4}
+            style={{
+              transform: `translate3d(${Math.min(2.5, progress * 3)}px, 0, 0)`,
+            }}
+          />
+        )}
       </div>
     </div>
   );
