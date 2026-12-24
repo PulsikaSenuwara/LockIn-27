@@ -225,3 +225,22 @@ test('hydrateStoreState and backup round-trip preserve valid pinned_playlists an
     assert.equal(roundTrip.state.app_settings.spotifyAutoSync, true);
   }
 });
+
+test('sanitizeAppSettings defaults homeCards to all true and preserves partial boolean toggles', () => {
+  const legacy = sanitizeAppSettings({ topicMedium: 'en' });
+  assert.deepEqual(legacy.homeCards, {
+    workedHours: true,
+    heatmap: true,
+    todos: true,
+  });
+
+  const partial = sanitizeAppSettings({
+    homeCards: { heatmap: false, workedHours: 'bad', todos: false },
+  });
+  assert.deepEqual(partial.homeCards, {
+    workedHours: true,
+    heatmap: false,
+    todos: false,
+  });
+});
+

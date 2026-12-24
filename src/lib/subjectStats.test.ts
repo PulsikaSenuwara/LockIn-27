@@ -4,6 +4,7 @@ import { getUnitsBySubject } from '../data/syllabus';
 import { parseBulkMcqInput, resolveWiwaranaMapping } from './mcq';
 import { buildBackupPayload, createEmptyStoreState, parseAndValidateBackupJson } from './storage';
 import {
+  buildAllSubjectsHeatmap,
   buildErrorTypeBreakdown,
   buildPaperTrendSeries,
   buildStudyTimeByUnit,
@@ -267,3 +268,68 @@ test('Phase 2 backup payload round-trips resources, books_vault, and books_page_
     assert.equal(parsed.state.books_page_index[0].pageNumber, 19);
   }
 });
+
+test('buildAllSubjectsHeatmap aggregates sessions across all subjects and computes streak and intensity levels', () => {
+  const sessions: StudySession[] = [
+    {
+      id: 'hm-1',
+      subject: 'biology',
+      unitId: 'bio-01',
+      preset: 'pomo50',
+      intention: '',
+      durationSeconds: 3600,
+      startedAt: '2026-12-24T05:00:00Z',
+      endedAt: '2026-12-24T06:00:00Z',
+      dateKey: '2026-12-24',
+    },
+    {
+      id: 'hm-2',
+      subject: 'chemistry',
+      unitId: 'chem-01',
+      preset: 'pomo50',
+      intention: '',
+      durationSeconds: 7200,
+      startedAt: '2026-12-24T07:00:00Z',
+      endedAt: '2026-12-24T09:00:00Z',
+      dateKey: '2026-12-24',
+    },
+    {
+      id: 'hm-3',
+      subject: 'physics',
+      unitId: 'phys-02',
+      preset: 'pomo25',
+      intention: '',
+      durationSeconds: 1800,
+      startedAt: '2026-12-23T06:00:00Z',
+      endedAt: '2026-12-23T06:30:00Z',
+      dateKey: '2026-12-23',
+    },
+    {
+      id: 'hm-4',
+      subject: 'biology',
+      unitId: 'bio-02',
+      preset: 'pomo25',
+      intention: '',
+      durationSeconds: 1200,
+      startedAt: '2026-12-22T06:00:00Z',
+      endedAt: '2026-12-22T06:20:00Z',
+      dateKey: '2026-12-22',
+    },
+  ];
+
+  const summary = buildAllSubjectsHeatmap(sessions, 84, '2026-12-24');
+  assert.equal(summary.cells.length, 84);
+  assert.equal(summary.activeDays, 3);
+  assert.equal(summary.currentStreak, 3);
+  assert.equal(summary.totalMinutes, 230);
+  // 2026-12-24 combined 180 min across bio + chem => level 4 (>= 180m)
+  assert.equal(summary.cells.at(-1)?.minutes, 180);
+  assert.equal(summary.cells.at(-1)?.level, 4);
+  // 2026-12-23 30 min => level 2 (30..89m)
+  assert.equal(summary.cells.at(-2)?.minutes, 30);
+  assert.equal(summary.cells.at(-2)?.level, 2);
+  // 2026-12-22 20 min => level 1 (< 30m)
+  assert.equal(summary.cells.at(-3)?.minutes, 20);
+  assert.equal(summary.cells.at(-3)?.level, 1);
+});
+

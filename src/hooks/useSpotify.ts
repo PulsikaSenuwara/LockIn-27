@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  checkSpotifyTierAndDevices,
   clearSpotifyAuth,
   exchangeSpotifyCode,
-  fetchSpotifyProfile,
   getStoredSpotifyTier,
   isSpotifyConfigured,
   isTrustedOAuthOrigin,
+  loadSpotifyDiagnostic,
   loadSpotifyProfile,
   loadSpotifyToken,
   prepareSpotifyAuthUrl,
+  subscribeSpotifyDiagnostic,
   subscribeSpotifyTier,
+  type SpotifyCheckDiagnostic,
 } from '../lib/spotify';
 import type { SpotifyProfile, SpotifyTier } from '../types/lockin';
 
@@ -18,10 +21,13 @@ export interface UseSpotifyAuthResult {
   tier: SpotifyTier;
   profile: SpotifyProfile | null;
   connecting: boolean;
+  checking: boolean;
+  lastCheck: SpotifyCheckDiagnostic | null;
   error: string | null;
   connect: () => Promise<void>;
   disconnect: () => void;
   refreshProfile: () => Promise<void>;
+  recheckTier: () => Promise<void>;
 }
 
 /**
@@ -32,7 +38,11 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
   const configured = isSpotifyConfigured();
   const [tier, setTier] = useState<SpotifyTier>(() => getStoredSpotifyTier());
   const [profile, setProfile] = useState<SpotifyProfile | null>(() => loadSpotifyProfile());
+  const [lastCheck, setLastCheck] = useState<SpotifyCheckDiagnostic | null>(() =>
+    loadSpotifyDiagnostic(),
+  );
   const [connecting, setConnecting] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const popupRef = useRef<Window | null>(null);
@@ -48,13 +58,17 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
   const syncFromStorage = useCallback(() => {
     setTier(getStoredSpotifyTier());
     setProfile(loadSpotifyProfile());
+    setLastCheck(loadSpotifyDiagnostic());
   }, []);
 
-  // Subscribe to tier changes (e.g. automatic downgrade to Free on 403 PREMIUM_REQUIRED)
+  // Subscribe to tier & diagnostic changes (e.g. 200 OK /v1/me check or explicit 403 PREMIUM_REQUIRED)
   useEffect(() => {
-    const unsub = subscribeSpotifyTier((nextTier) => {
+    const unsubTier = subscribeSpotifyTier((nextTier) => {
       setTier(nextTier);
       setProfile(loadSpotifyProfile());
+    });
+    const unsubDiag = subscribeSpotifyDiagnostic((nextDiag) => {
+      setLastCheck(nextDiag);
     });
     const onStorage = (e: StorageEvent) => {
       if (e.key && e.key.includes('spotify')) {
@@ -63,7 +77,8 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
     };
     window.addEventListener('storage', onStorage);
     return () => {
-      unsub();
+      unsubTier();
+      unsubDiag();
       window.removeEventListener('storage', onStorage);
     };
   }, [syncFromStorage]);
@@ -102,8 +117,13 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
         if (!active) return;
         setConnecting(false);
         if (res.ok) {
-          setProfile(res.profile);
-          setTier(res.profile.product);
+          if (res.profile) {
+            setProfile(res.profile);
+            setTier(res.profile.product);
+          } else {
+            syncFromStorage();
+          }
+          setLastCheck(loadSpotifyDiagnostic());
         } else {
           setError(res.error);
         }
@@ -112,7 +132,7 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
         active = false;
       };
     }
-  }, []);
+  }, [syncFromStorage]);
 
   // Listen for popup PKCE callback message from exact same origin & popup window
   useEffect(() => {
@@ -142,8 +162,13 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
         void exchangeSpotifyCode(payload.code, payload.state).then((res) => {
           setConnecting(false);
           if (res.ok) {
-            setProfile(res.profile);
-            setTier(res.profile.product);
+            if (res.profile) {
+              setProfile(res.profile);
+              setTier(res.profile.product);
+            } else {
+              syncFromStorage();
+            }
+            setLastCheck(loadSpotifyDiagnostic());
           } else {
             setError(res.error);
           }
@@ -159,7 +184,7 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
       window.removeEventListener('message', onMessage);
       stopPolling();
     };
-  }, [stopPolling]);
+  }, [stopPolling, syncFromStorage]);
 
   const connect = useCallback(async () => {
     if (!configured) {
@@ -210,16 +235,28 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
     clearSpotifyAuth();
     setTier('disconnected');
     setProfile(null);
+    setLastCheck(null);
     setError(null);
     setConnecting(false);
+    setChecking(false);
   }, [stopPolling]);
 
-  const refreshProfile = useCallback(async () => {
+  const recheckTier = useCallback(async () => {
     if (!loadSpotifyToken()) return;
-    const res = await fetchSpotifyProfile();
-    if (res.ok) {
-      setProfile(res.data);
-      setTier(res.data.product);
+    setChecking(true);
+    setError(null);
+    try {
+      const res = await checkSpotifyTierAndDevices();
+      if (res.ok) {
+        setProfile(res.data.profile);
+        setTier(res.data.profile.product);
+        setLastCheck(res.data.diagnostic);
+      } else {
+        // Keep existing stored tier intact on non-200 errors; surface exact diagnostic
+        setLastCheck(loadSpotifyDiagnostic());
+      }
+    } finally {
+      setChecking(false);
     }
   }, []);
 
@@ -228,9 +265,12 @@ export function useSpotifyAuth(): UseSpotifyAuthResult {
     tier,
     profile,
     connecting,
+    checking,
+    lastCheck,
     error,
     connect,
     disconnect,
-    refreshProfile,
+    refreshProfile: recheckTier,
+    recheckTier,
   };
 }

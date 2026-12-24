@@ -20,6 +20,7 @@ const SPOTIFY_API_BASE = 'https://api.spotify.com/v1';
 const SPOTIFY_TOKEN_KEY = 'lockin27:v1:spotify_tokens';
 const SPOTIFY_PROFILE_KEY = 'lockin27:v1:spotify_profile';
 const SPOTIFY_PKCE_KEY = 'lockin27:v1:spotify_pkce';
+const SPOTIFY_LAST_CHECK_KEY = 'lockin27:v1:spotify_last_check';
 const PKCE_TTL_MS = 15 * 60 * 1000;
 
 const SAFE_PLAYLIST_ID_RE = /^[A-Za-z0-9]{10,40}$/;
@@ -31,8 +32,17 @@ interface PkcePendingRecord {
   createdAt: number;
 }
 
+export interface SpotifyCheckDiagnostic {
+  status: number | null;
+  statusText?: string | null;
+  product?: string | null;
+  deviceCount?: number | null;
+  errorMessage?: string | null;
+  checkedAt: string;
+}
+
 export type SpotifyApiResult<T = void> =
-  | { ok: true; data: T }
+  | { ok: true; data: T; status?: number }
   | {
       ok: false;
       reason:
@@ -54,7 +64,11 @@ export function getSpotifyClientId(): string {
   try {
     const env = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
     const raw = env?.VITE_SPOTIFY_CLIENT_ID;
-    return typeof raw === 'string' ? raw.trim() : '';
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (typeof process !== 'undefined' && typeof process.env?.VITE_SPOTIFY_CLIENT_ID === 'string') {
+      return process.env.VITE_SPOTIFY_CLIENT_ID.trim();
+    }
+    return '';
   } catch {
     return '';
   }
@@ -141,21 +155,70 @@ export function buildSpotifyDeepLinks(
 export function detectSpotifyTier(mePayload: unknown): 'premium' | 'free' {
   if (!mePayload || typeof mePayload !== 'object') return 'free';
   const product = (mePayload as { product?: unknown }).product;
-  return typeof product === 'string' && product.toLowerCase() === 'premium' ? 'premium' : 'free';
+  return typeof product === 'string' && product.trim().toLowerCase() === 'premium'
+    ? 'premium'
+    : 'free';
 }
 
+/**
+ * Strictly returns true ONLY when Spotify returns HTTP 403 with explicit
+ * `error.reason === "PREMIUM_REQUIRED"`.
+ * Never treats generic 403/401/404/network responses (or empty/non-JSON bodies) as Free.
+ */
 export function isPremiumRequiredError(status: number, body: unknown): boolean {
   if (status !== 403) return false;
-  if (!body || typeof body !== 'object') return true;
-  const errObj = (body as { error?: { reason?: unknown; message?: unknown } }).error;
-  if (!errObj || typeof errObj !== 'object') return true;
-  if (typeof errObj.reason === 'string' && errObj.reason.toUpperCase() === 'PREMIUM_REQUIRED') {
-    return true;
+  if (!body || typeof body !== 'object') return false;
+  const errObj = (body as { error?: { reason?: unknown } }).error;
+  if (!errObj || typeof errObj !== 'object') return false;
+  return typeof errObj.reason === 'string' && errObj.reason.trim().toUpperCase() === 'PREMIUM_REQUIRED';
+}
+
+export function isSpotifyPlaybackEndpoint(endpoint: string): boolean {
+  return endpoint === '/me/player' || endpoint.startsWith('/me/player/');
+}
+
+export function extractSpotifyErrorMessage(body: unknown, statusText?: string): string {
+  if (body && typeof body === 'object') {
+    const rec = body as {
+      error?: { message?: unknown; reason?: unknown } | string;
+      error_description?: unknown;
+      message?: unknown;
+    };
+    if (rec.error && typeof rec.error === 'object') {
+      const msg = typeof rec.error.message === 'string' ? rec.error.message.trim() : '';
+      const reason = typeof rec.error.reason === 'string' ? rec.error.reason.trim() : '';
+      if (msg && reason && !msg.toUpperCase().includes(reason.toUpperCase())) {
+        return `${msg} (${reason})`;
+      }
+      if (msg) return msg;
+      if (reason) return reason;
+    }
+    if (typeof rec.error_description === 'string' && rec.error_description.trim()) {
+      return rec.error_description.trim();
+    }
+    if (typeof rec.error === 'string' && rec.error.trim()) {
+      return rec.error.trim();
+    }
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      return rec.message.trim();
+    }
   }
-  if (typeof errObj.message === 'string' && errObj.message.toLowerCase().includes('premium')) {
-    return true;
+  return statusText?.trim() || 'Spotify API error';
+}
+
+export function formatSpotifyDiagnostic(diag: SpotifyCheckDiagnostic | null): string {
+  if (!diag) return 'API: not checked yet';
+  if (diag.status === 200) {
+    const productLabel = diag.product && diag.product.trim() ? diag.product.trim() : 'unknown';
+    const devicesLabel = typeof diag.deviceCount === 'number' ? String(diag.deviceCount) : '0';
+    return `API: 200 OK · product: ${productLabel} · devices: ${devicesLabel}`;
   }
-  return false;
+  if (typeof diag.status === 'number') {
+    const detail = diag.errorMessage?.trim() || diag.statusText?.trim() || 'Request failed';
+    return `API: ${diag.status} · ${detail}`;
+  }
+  const netMsg = diag.errorMessage?.trim() || 'Network unreachable';
+  return `API: Network error · ${netMsg}`;
 }
 
 export function isTokenExpiringSoon(
@@ -322,12 +385,42 @@ export function getStoredSpotifyTier(): SpotifyTier {
   return profile?.product === 'premium' ? 'premium' : 'free';
 }
 
+export function loadSpotifyDiagnostic(): SpotifyCheckDiagnostic | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SPOTIFY_LAST_CHECK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SpotifyCheckDiagnostic>;
+    if (typeof parsed.checkedAt !== 'string') return null;
+    return {
+      status: typeof parsed.status === 'number' ? parsed.status : null,
+      statusText: typeof parsed.statusText === 'string' ? parsed.statusText : null,
+      product: typeof parsed.product === 'string' ? parsed.product : null,
+      deviceCount: typeof parsed.deviceCount === 'number' ? parsed.deviceCount : null,
+      errorMessage: typeof parsed.errorMessage === 'string' ? parsed.errorMessage : null,
+      checkedAt: parsed.checkedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveSpotifyDiagnostic(diag: SpotifyCheckDiagnostic): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SPOTIFY_LAST_CHECK_KEY, JSON.stringify(diag));
+  } catch {
+    // Ignore restricted storage
+  }
+}
+
 export function clearSpotifyAuth(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(SPOTIFY_TOKEN_KEY);
     window.localStorage.removeItem(SPOTIFY_PROFILE_KEY);
     window.localStorage.removeItem(SPOTIFY_PKCE_KEY);
+    window.localStorage.removeItem(SPOTIFY_LAST_CHECK_KEY);
   } catch {
     // Ignore restricted storage
   }
@@ -421,7 +514,7 @@ function consumePkceSession(incomingState: string | null): string | null {
 export async function exchangeSpotifyCode(
   code: string,
   incomingState: string | null,
-): Promise<{ ok: true; profile: SpotifyProfile } | { ok: false; error: string }> {
+): Promise<{ ok: true; profile: SpotifyProfile | null } | { ok: false; error: string }> {
   const clientId = getSpotifyClientId();
   if (!clientId) {
     return { ok: false, error: 'Spotify Client ID not configured.' };
@@ -472,34 +565,36 @@ export async function exchangeSpotifyCode(
     };
     saveSpotifyToken(tokenRecord);
 
-    const profileRes = await fetchSpotifyProfile();
-    if (profileRes.ok) {
-      return { ok: true, profile: profileRes.data };
+    // Run real GET /v1/me + GET /v1/me/player/devices check.
+    // Never fabricate or overwrite with a "free" profile when /v1/me fails.
+    const checkRes = await checkSpotifyTierAndDevices();
+    if (checkRes.ok) {
+      return { ok: true, profile: checkRes.data.profile };
     }
 
-    // Fallback free profile if /v1/me is temporarily unreachable
-    const fallbackProfile: SpotifyProfile = {
-      id: 'spotify-user',
-      displayName: 'Spotify Account',
-      product: 'free',
-    };
-    saveSpotifyProfile(fallbackProfile);
-    return { ok: true, profile: fallbackProfile };
+    return { ok: true, profile: loadSpotifyProfile() };
   } catch {
     return { ok: false, error: 'Network error while connecting to Spotify.' };
   }
 }
 
-let inFlightRefresh: Promise<SpotifyTokenRecord | null> | null = null;
+type RefreshResult =
+  | { ok: true; token: SpotifyTokenRecord }
+  | { ok: false; revoked: boolean; status?: number; message?: string };
 
-export async function refreshSpotifyAccessToken(): Promise<SpotifyTokenRecord | null> {
+let inFlightRefresh: Promise<RefreshResult> | null = null;
+
+async function refreshSpotifyAccessTokenDetailed(): Promise<RefreshResult> {
   if (inFlightRefresh) return inFlightRefresh;
 
-  inFlightRefresh = (async () => {
+  inFlightRefresh = (async (): Promise<RefreshResult> => {
     const clientId = getSpotifyClientId();
     const current = loadSpotifyToken();
-    if (!clientId || !current?.refreshToken) {
-      return null;
+    if (!current?.refreshToken) {
+      return { ok: false, revoked: false, message: 'No refresh token stored.' };
+    }
+    if (!clientId) {
+      return { ok: false, revoked: false, message: 'Spotify Client ID not configured.' };
     }
 
     try {
@@ -521,13 +616,21 @@ export async function refreshSpotifyAccessToken(): Promise<SpotifyTokenRecord | 
         expires_in?: number;
         scope?: string;
         token_type?: string;
+        error?: string;
+        error_description?: string;
       };
 
       if (!resp.ok || !data.access_token) {
-        if (resp.status === 400 || resp.status === 401) {
+        const revoked = resp.status === 400 || resp.status === 401;
+        if (revoked) {
           clearSpotifyAuth();
         }
-        return null;
+        return {
+          ok: false,
+          revoked,
+          status: resp.status,
+          message: extractSpotifyErrorMessage(data, resp.statusText),
+        };
       }
 
       const updated: SpotifyTokenRecord = {
@@ -538,9 +641,9 @@ export async function refreshSpotifyAccessToken(): Promise<SpotifyTokenRecord | 
         tokenType: data.token_type || 'Bearer',
       };
       saveSpotifyToken(updated);
-      return updated;
+      return { ok: true, token: updated };
     } catch {
-      return null;
+      return { ok: false, revoked: false, message: 'Network error refreshing token.' };
     } finally {
       inFlightRefresh = null;
     }
@@ -549,18 +652,28 @@ export async function refreshSpotifyAccessToken(): Promise<SpotifyTokenRecord | 
   return inFlightRefresh;
 }
 
+export async function refreshSpotifyAccessToken(): Promise<SpotifyTokenRecord | null> {
+  const res = await refreshSpotifyAccessTokenDetailed();
+  return res.ok ? res.token : null;
+}
+
 async function getValidAccessToken(): Promise<string | null> {
   const token = loadSpotifyToken();
   if (!token) return null;
   if (!isTokenExpiringSoon(token)) {
     return token.accessToken;
   }
-  const refreshed = await refreshSpotifyAccessToken();
-  return refreshed?.accessToken ?? null;
+  const refreshed = await refreshSpotifyAccessTokenDetailed();
+  if (refreshed.ok) {
+    return refreshed.token.accessToken;
+  }
+  // If refresh failed only due to transient network error, still try the current token
+  // rather than clearing auth or downgrading tier.
+  return refreshed.revoked ? null : token.accessToken;
 }
 
 // ============================================================================
-// Tier Downgrade Event Bus (e.g., on 403 PREMIUM_REQUIRED)
+// Tier & Diagnostic Event Buses
 // ============================================================================
 
 type TierListener = (tier: SpotifyTier) => void;
@@ -575,6 +688,21 @@ export function subscribeSpotifyTier(listener: TierListener): () => void {
 
 function notifyTierChange(tier: SpotifyTier): void {
   tierListeners.forEach((fn) => fn(tier));
+}
+
+type DiagnosticListener = (diag: SpotifyCheckDiagnostic | null) => void;
+const diagnosticListeners = new Set<DiagnosticListener>();
+
+export function subscribeSpotifyDiagnostic(listener: DiagnosticListener): () => void {
+  diagnosticListeners.add(listener);
+  return () => {
+    diagnosticListeners.delete(listener);
+  };
+}
+
+function recordDiagnostic(diag: SpotifyCheckDiagnostic): void {
+  saveSpotifyDiagnostic(diag);
+  diagnosticListeners.forEach((fn) => fn(diag));
 }
 
 export function downgradeStoredTierToFree(): void {
@@ -596,7 +724,12 @@ async function spotifyApiFetch<T>(
 ): Promise<SpotifyApiResult<T>> {
   const accessToken = await getValidAccessToken();
   if (!accessToken) {
-    return { ok: false, reason: 'unauthenticated' };
+    return {
+      ok: false,
+      reason: 'unauthenticated',
+      status: 401,
+      message: 'Spotify session expired. Reconnect Spotify.',
+    };
   }
 
   try {
@@ -610,53 +743,119 @@ async function spotifyApiFetch<T>(
     });
 
     if (resp.status === 204) {
-      return { ok: true, data: undefined as T };
+      return { ok: true, data: undefined as T, status: 204 };
     }
 
     if (resp.status === 401 && !retried) {
-      const refreshed = await refreshSpotifyAccessToken();
-      if (refreshed) {
+      const refreshed = await refreshSpotifyAccessTokenDetailed();
+      if (refreshed.ok) {
         return spotifyApiFetch<T>(endpoint, init, true);
       }
-      clearSpotifyAuth();
-      notifyTierChange('disconnected');
-      return { ok: false, reason: 'unauthenticated', status: 401 };
+      if (refreshed.revoked) {
+        notifyTierChange('disconnected');
+      }
+      return {
+        ok: false,
+        reason: 'unauthenticated',
+        status: 401,
+        message: refreshed.message || 'Access token expired (401).',
+      };
     }
 
-    const body = await resp.json().catch(() => null);
+    const rawText = await resp.text().catch(() => '');
+    let body: unknown = null;
+    if (rawText) {
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        body = { message: rawText.slice(0, 180) };
+      }
+    }
 
-    if (resp.status === 403 && isPremiumRequiredError(resp.status, body)) {
+    if (resp.status === 401) {
+      return {
+        ok: false,
+        reason: 'unauthenticated',
+        status: 401,
+        message: extractSpotifyErrorMessage(body, resp.statusText || 'Unauthorized'),
+      };
+    }
+
+    // ONLY downgrade stored tier to "free" on playback endpoints when Spotify
+    // explicitly returns 403 with error.reason === "PREMIUM_REQUIRED".
+    if (
+      resp.status === 403 &&
+      isSpotifyPlaybackEndpoint(endpoint) &&
+      isPremiumRequiredError(resp.status, body)
+    ) {
+      const errMsg = extractSpotifyErrorMessage(body, 'Premium required');
       downgradeStoredTierToFree();
-      return { ok: false, reason: 'premium_required', status: 403 };
+      recordDiagnostic({
+        status: 403,
+        statusText: resp.statusText || 'Forbidden',
+        product: 'free',
+        deviceCount: null,
+        errorMessage: errMsg,
+        checkedAt: new Date().toISOString(),
+      });
+      return { ok: false, reason: 'premium_required', status: 403, message: errMsg };
     }
 
     if (resp.status === 404) {
-      return { ok: false, reason: 'no_device', status: 404 };
+      return {
+        ok: false,
+        reason: 'no_device',
+        status: 404,
+        message: extractSpotifyErrorMessage(body, 'No active Spotify device'),
+      };
     }
 
     if (resp.status === 429) {
-      return { ok: false, reason: 'rate_limited', status: 429 };
+      return {
+        ok: false,
+        reason: 'rate_limited',
+        status: 429,
+        message: extractSpotifyErrorMessage(body, 'Rate limited'),
+      };
     }
 
     if (!resp.ok) {
-      const errMsg =
-        body && typeof body === 'object' && 'error' in body
-          ? String((body as { error?: { message?: unknown } }).error?.message ?? 'Spotify API error')
-          : 'Spotify API error';
-      return { ok: false, reason: 'api_error', status: resp.status, message: errMsg };
+      return {
+        ok: false,
+        reason: 'api_error',
+        status: resp.status,
+        message: extractSpotifyErrorMessage(body, resp.statusText || 'Spotify API error'),
+      };
     }
 
-    return { ok: true, data: body as T };
-  } catch {
-    return { ok: false, reason: 'network' };
+    return { ok: true, data: body as T, status: resp.status };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'network',
+      message: err instanceof Error ? err.message : 'Network error',
+    };
   }
 }
 
 export async function fetchSpotifyProfile(): Promise<SpotifyApiResult<SpotifyProfile>> {
   const res = await spotifyApiFetch<Record<string, unknown>>('/me');
-  if (!res.ok) return res;
+  if (!res.ok) {
+    // Do NOT overwrite stored "premium" tier on 403/401/404/network errors!
+    return res;
+  }
 
   const raw = res.data;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      reason: 'api_error',
+      status: res.status ?? 200,
+      message: 'Empty /v1/me profile response.',
+    };
+  }
+
+  // Only set tier to "free" when GET /v1/me actually succeeded (200 OK) AND data.product !== "premium".
   const profile: SpotifyProfile = {
     id: typeof raw.id === 'string' && raw.id ? raw.id : 'spotify-user',
     displayName:
@@ -667,7 +866,85 @@ export async function fetchSpotifyProfile(): Promise<SpotifyApiResult<SpotifyPro
   };
   saveSpotifyProfile(profile);
   notifyTierChange(profile.product);
-  return { ok: true, data: profile };
+  return { ok: true, data: profile, status: 200 };
+}
+
+export interface SpotifyTierCheckPayload {
+  profile: SpotifyProfile;
+  deviceCount: number;
+  diagnostic: SpotifyCheckDiagnostic;
+}
+
+/**
+ * Performs a real check against GET /v1/me (and GET /v1/me/player/devices on 200 OK).
+ * Records the exact diagnostic snapshot so Settings can display e.g.:
+ *   "API: 200 OK · product: premium · devices: 1"
+ * or the exact HTTP error message without ever overwriting "premium" on failure.
+ */
+export async function checkSpotifyTierAndDevices(): Promise<
+  SpotifyApiResult<SpotifyTierCheckPayload>
+> {
+  const meRes = await spotifyApiFetch<Record<string, unknown>>('/me');
+  const checkedAt = new Date().toISOString();
+
+  if (!meRes.ok) {
+    recordDiagnostic({
+      status: meRes.status ?? null,
+      statusText: null,
+      product: null,
+      deviceCount: null,
+      errorMessage: meRes.message || meRes.reason,
+      checkedAt,
+    });
+    return meRes;
+  }
+
+  const raw = meRes.data;
+  if (!raw || typeof raw !== 'object') {
+    const diag: SpotifyCheckDiagnostic = {
+      status: meRes.status ?? 200,
+      statusText: 'OK',
+      product: null,
+      deviceCount: null,
+      errorMessage: 'Empty /v1/me response',
+      checkedAt,
+    };
+    recordDiagnostic(diag);
+    return { ok: false, reason: 'api_error', status: 200, message: 'Empty /v1/me response' };
+  }
+
+  const rawProduct =
+    typeof raw.product === 'string' && raw.product.trim() ? raw.product.trim().toLowerCase() : null;
+  const profile: SpotifyProfile = {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : 'spotify-user',
+    displayName:
+      typeof raw.display_name === 'string' && raw.display_name.trim()
+        ? raw.display_name.trim()
+        : 'Spotify Account',
+    product: detectSpotifyTier(raw),
+  };
+  saveSpotifyProfile(profile);
+  notifyTierChange(profile.product);
+
+  // Count available Spotify Connect devices (204/404 simply means 0 active devices)
+  const devicesRes = await fetchSpotifyDevices();
+  const deviceCount = devicesRes.ok ? devicesRes.data.length : 0;
+
+  const diagnostic: SpotifyCheckDiagnostic = {
+    status: 200,
+    statusText: 'OK',
+    product: rawProduct ?? profile.product,
+    deviceCount,
+    errorMessage: null,
+    checkedAt,
+  };
+  recordDiagnostic(diagnostic);
+
+  return {
+    ok: true,
+    data: { profile, deviceCount, diagnostic },
+    status: 200,
+  };
 }
 
 export async function fetchSpotifyPlayback(): Promise<

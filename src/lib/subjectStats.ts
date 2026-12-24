@@ -135,6 +135,70 @@ export function buildSubjectHeatmap(
   });
 }
 
+export interface AllSubjectsHeatmapCell {
+  dateKey: string;
+  minutes: number;
+  level: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface AllSubjectsHeatmapSummary {
+  cells: AllSubjectsHeatmapCell[];
+  activeDays: number;
+  currentStreak: number;
+  totalMinutes: number;
+}
+
+/**
+ * Builds an all-subjects GitHub-style monochrome consistency heatmap (default 84 days = 12 weeks)
+ * in Asia/Colombo (+05:30) date boundaries.
+ */
+export function buildAllSubjectsHeatmap(
+  sessions: readonly StudySession[],
+  days = 84,
+  todayKey = getColomboDateKey(),
+): AllSubjectsHeatmapSummary {
+  const byDay = new Map<string, number>();
+  for (const s of sessions) {
+    if (!s.dateKey || s.durationSeconds <= 0) continue;
+    byDay.set(s.dateKey, (byDay.get(s.dateKey) ?? 0) + s.durationSeconds / 60);
+  }
+
+  let activeDays = 0;
+  let totalMinutes = 0;
+  const cells: AllSubjectsHeatmapCell[] = Array.from({ length: days }, (_, idx) => {
+    const dateKey = shiftDateKey(todayKey, -(days - 1 - idx));
+    const minutes = Math.round(byDay.get(dateKey) ?? 0);
+    if (minutes > 0) {
+      activeDays += 1;
+      totalMinutes += minutes;
+    }
+    const level: 0 | 1 | 2 | 3 | 4 =
+      minutes === 0
+        ? 0
+        : minutes < 30
+          ? 1
+          : minutes < 90
+            ? 2
+            : minutes < 180
+              ? 3
+              : 4;
+    return { dateKey, minutes, level };
+  });
+
+  // Compute current consecutive active-day streak ending today (or yesterday if today is not yet logged)
+  let currentStreak = 0;
+  const startIdx = cells.length - 1;
+  if (startIdx >= 0) {
+    let cursor = cells[startIdx].minutes > 0 ? startIdx : startIdx - 1;
+    while (cursor >= 0 && cells[cursor].minutes > 0) {
+      currentStreak += 1;
+      cursor -= 1;
+    }
+  }
+
+  return { cells, activeDays, currentStreak, totalMinutes };
+}
+
 export function buildPaperTrendSeries(
   logs: readonly PastPaperLog[],
   subject: SubjectId,

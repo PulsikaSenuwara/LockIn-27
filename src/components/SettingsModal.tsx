@@ -9,9 +9,11 @@ import {
   Download,
   ExternalLink,
   KeyRound,
+  LayoutGrid,
   LogOut,
   Music2,
   Plus,
+  RefreshCw,
   Smartphone,
   Trash2,
   Upload,
@@ -26,7 +28,11 @@ import {
   MODAL_VARIANTS,
   TRANSITION_PANEL,
 } from '../lib/motion';
-import { launchSpotifyPlaylistDeepLink, parseSpotifyPlaylistInput } from '../lib/spotify';
+import {
+  formatSpotifyDiagnostic,
+  launchSpotifyPlaylistDeepLink,
+  parseSpotifyPlaylistInput,
+} from '../lib/spotify';
 import type {
   AppSettings,
   BackgroundMode,
@@ -37,6 +43,7 @@ import type {
 
 interface SettingsModalProps {
   open: boolean;
+  focusSection?: 'homeCards' | null;
   settings: AppSettings;
   pinnedPlaylists: PinnedPlaylist[];
   spotify: UseSpotifyAuthResult;
@@ -53,6 +60,7 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   open,
+  focusSection = null,
   settings,
   pinnedPlaylists,
   spotify,
@@ -67,6 +75,7 @@ export function SettingsModal({
   onImportJson,
 }: SettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const homeCardsSectionRef = useRef<HTMLDivElement | null>(null);
   const deepLinkCleanupRef = useRef<(() => void) | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
@@ -88,6 +97,14 @@ export function SettingsModal({
       if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!open || focusSection !== 'homeCards') return;
+    const timerId = window.setTimeout(() => {
+      homeCardsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    return () => window.clearTimeout(timerId);
+  }, [open, focusSection]);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -265,7 +282,82 @@ export function SettingsModal({
                 />
               </div>
 
-              {/* 3. Editable 2027 A/L Exam Date */}
+              {/* 5. Home Dashboard Cards */}
+              <div
+                ref={homeCardsSectionRef}
+                data-testid="settings-home-cards-section"
+                className={`border-t border-white/[0.08] pt-5 ${
+                  focusSection === 'homeCards'
+                    ? 'rounded-2xl bg-white/[0.03] px-3.5 pb-3.5 -mx-3.5 border border-white/14'
+                    : ''
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <LayoutGrid className="h-4 w-4 text-[#A1A1AA]" />
+                  <p className="text-sm font-medium text-white">Home Dashboard Cards</p>
+                </div>
+                <p className="mt-0.5 text-xs text-[#A1A1AA]">
+                  Choose which cards appear below the countdown and subject buttons.
+                </p>
+
+                <div className="mt-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-[#E4E4E7]">Worked Hours Graph</span>
+                    <MonochromeTabs
+                      aria-label="Show Worked Hours Graph on Home Dashboard"
+                      value={settings.homeCards.workedHours ? 'on' : 'off'}
+                      onValueChange={(v) =>
+                        onUpdateSettings({
+                          homeCards: { ...settings.homeCards, workedHours: v === 'on' },
+                        })
+                      }
+                      size="sm"
+                      options={[
+                        { value: 'off', label: 'Off' },
+                        { value: 'on', label: 'On' },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-[#E4E4E7]">Consistency Heatmap</span>
+                    <MonochromeTabs
+                      aria-label="Show Consistency Heatmap on Home Dashboard"
+                      value={settings.homeCards.heatmap ? 'on' : 'off'}
+                      onValueChange={(v) =>
+                        onUpdateSettings({
+                          homeCards: { ...settings.homeCards, heatmap: v === 'on' },
+                        })
+                      }
+                      size="sm"
+                      options={[
+                        { value: 'off', label: 'Off' },
+                        { value: 'on', label: 'On' },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-[#E4E4E7]">To-Do List</span>
+                    <MonochromeTabs
+                      aria-label="Show To-Do List on Home Dashboard"
+                      value={settings.homeCards.todos ? 'on' : 'off'}
+                      onValueChange={(v) =>
+                        onUpdateSettings({
+                          homeCards: { ...settings.homeCards, todos: v === 'on' },
+                        })
+                      }
+                      size="sm"
+                      options={[
+                        { value: 'off', label: 'Off' },
+                        { value: 'on', label: 'On' },
+                      ]}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 6. Editable 2027 A/L Exam Date */}
               <div className="border-t border-white/[0.08] pt-5">
                 <label htmlFor="settings-exam-date" className="block text-sm font-medium text-white">
                   2027 A/L Exam Date
@@ -308,7 +400,7 @@ export function SettingsModal({
                   </span>
                 </div>
 
-                {!spotify.configured ? (
+                {!spotify.configured && spotify.tier === 'disconnected' ? (
                   <p className="mt-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-xs leading-relaxed text-[#A1A1AA]">
                     Spotify Client ID not configured yet — offline ambient &amp; deep-link launchers
                     still work.
@@ -316,7 +408,7 @@ export function SettingsModal({
                 ) : (
                   <div className="mt-3 space-y-3">
                     <div className="flex items-center justify-between gap-3">
-                      <p className="text-xs text-[#A1A1AA]">
+                      <p className="min-w-0 truncate text-xs text-[#A1A1AA]">
                         {spotify.tier === 'disconnected'
                           ? 'Control your installed Spotify app directly from Study Mode.'
                           : spotify.profile?.displayName
@@ -333,15 +425,39 @@ export function SettingsModal({
                           {spotify.connecting ? 'Connecting…' : 'Connect Spotify'}
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={spotify.disconnect}
-                          className="inline-flex h-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/[0.05] px-3.5 text-xs font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
-                        >
-                          Disconnect
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={spotify.checking}
+                            onClick={() => void spotify.recheckTier()}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${spotify.checking ? 'animate-spin' : ''}`}
+                              aria-hidden="true"
+                            />
+                            <span>{spotify.checking ? 'Checking…' : 'Re-check Tier'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={spotify.disconnect}
+                            className="inline-flex h-8 items-center justify-center rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                          >
+                            Disconnect
+                          </button>
+                        </div>
                       )}
                     </div>
+
+                    {spotify.tier !== 'disconnected' && (
+                      <p
+                        data-testid="spotify-diagnostic-status"
+                        className="truncate font-mono text-[11px] text-[#71717A]"
+                        title={formatSpotifyDiagnostic(spotify.lastCheck)}
+                      >
+                        {formatSpotifyDiagnostic(spotify.lastCheck)}
+                      </p>
+                    )}
 
                     {spotify.error && (
                       <p role="alert" className="text-xs text-[#D4D4D8]">

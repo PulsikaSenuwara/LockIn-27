@@ -1,15 +1,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SPOTIFY_SCOPES,
   buildSpotifyDeepLinks,
+  checkSpotifyTierAndDevices,
   detectSpotifyTier,
+  formatSpotifyDiagnostic,
+  getStoredSpotifyTier,
   isPremiumRequiredError,
   isTokenExpiringSoon,
   isTrustedOAuthOrigin,
+  loadSpotifyDiagnostic,
+  loadSpotifyProfile,
   normalizeDevices,
   normalizePlaybackState,
   parseSpotifyPlaylistInput,
+  saveSpotifyProfile,
+  spotifyPlay,
 } from './spotify';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? (map.get(key) ?? null) : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+function withMockBrowserEnv(
+  fetchImpl: typeof fetch,
+  run: () => Promise<void>,
+): Promise<void> {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevFetch = globalThis.fetch;
+  const prevClientId = process.env.VITE_SPOTIFY_CLIENT_ID;
+
+  const storage = createMemoryStorage();
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: storage,
+    location: { origin: 'https://lockin27.vercel.app' },
+  };
+  globalThis.fetch = fetchImpl;
+  process.env.VITE_SPOTIFY_CLIENT_ID = 'test-spotify-client-id';
+
+  return run().finally(() => {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+    globalThis.fetch = prevFetch;
+    if (prevClientId === undefined) {
+      delete process.env.VITE_SPOTIFY_CLIENT_ID;
+    } else {
+      process.env.VITE_SPOTIFY_CLIENT_ID = prevClientId;
+    }
+  });
+}
+
+test('SPOTIFY_SCOPES contains the exact 4 required PKCE scopes', () => {
+  assert.equal(
+    SPOTIFY_SCOPES,
+    'user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing',
+  );
+});
 
 test('parseSpotifyPlaylistInput parses open.spotify.com URLs, localized paths, URIs, and raw 22-char IDs', () => {
   assert.equal(
@@ -52,22 +122,208 @@ test('buildSpotifyDeepLinks builds safe native and web links and rejects unsafe 
   assert.equal(buildSpotifyDeepLinks('../etc/passwd'), null);
 });
 
-test('detectSpotifyTier and isPremiumRequiredError detect Premium vs Free accurately', () => {
+test('detectSpotifyTier and isPremiumRequiredError strictly distinguish PREMIUM_REQUIRED from generic 403/401/404', () => {
   assert.equal(detectSpotifyTier({ product: 'premium' }), 'premium');
   assert.equal(detectSpotifyTier({ product: 'free' }), 'free');
   assert.equal(detectSpotifyTier({ product: 'open' }), 'free');
   assert.equal(detectSpotifyTier(null), 'free');
 
+  // ONLY explicit 403 + error.reason === "PREMIUM_REQUIRED" triggers downgrade
   assert.equal(
     isPremiumRequiredError(403, { error: { status: 403, reason: 'PREMIUM_REQUIRED', message: 'Premium required' } }),
     true,
   );
-  assert.equal(
-    isPremiumRequiredError(403, { error: { status: 403, message: 'Player command failed: Premium required' } }),
-    true,
-  );
+  // Generic 403 without explicit reason === "PREMIUM_REQUIRED" must NOT downgrade
+  assert.equal(isPremiumRequiredError(403, null), false);
+  assert.equal(isPremiumRequiredError(403, { error: { status: 403, message: 'User not registered in the Developer Dashboard' } }), false);
+  assert.equal(isPremiumRequiredError(403, { error: { status: 403, message: 'Insufficient client scope' } }), false);
+  assert.equal(isPremiumRequiredError(403, { error: { status: 403, reason: 'UNKNOWN', message: 'Premium error' } }), false);
   assert.equal(isPremiumRequiredError(404, { error: { reason: 'NO_ACTIVE_DEVICE' } }), false);
   assert.equal(isPremiumRequiredError(401, { error: { message: 'Unauthorized' } }), false);
+});
+
+test('formatSpotifyDiagnostic formats 200 OK, HTTP error, and network error cleanly', () => {
+  assert.equal(
+    formatSpotifyDiagnostic({
+      status: 200,
+      statusText: 'OK',
+      product: 'premium',
+      deviceCount: 1,
+      errorMessage: null,
+      checkedAt: '2026-12-24T00:00:00.000Z',
+    }),
+    'API: 200 OK · product: premium · devices: 1',
+  );
+  assert.equal(
+    formatSpotifyDiagnostic({
+      status: 403,
+      errorMessage: 'User not registered in the Developer Dashboard',
+      checkedAt: '2026-12-24T00:00:00.000Z',
+    }),
+    'API: 403 · User not registered in the Developer Dashboard',
+  );
+  assert.equal(
+    formatSpotifyDiagnostic({
+      status: null,
+      errorMessage: 'Failed to fetch',
+      checkedAt: '2026-12-24T00:00:00.000Z',
+    }),
+    'API: Network error · Failed to fetch',
+  );
+});
+
+test('generic 403/404/network errors never overwrite stored premium tier to free', async () => {
+  await withMockBrowserEnv(
+    (async (url: string | URL) => {
+      const u = String(url);
+      if (u.endsWith('/me')) {
+        return new Response(
+          JSON.stringify({ error: { status: 403, message: 'Forbidden: generic error' } }),
+          { status: 403, statusText: 'Forbidden' },
+        );
+      }
+      if (u.includes('/me/player/play')) {
+        return new Response(
+          JSON.stringify({ error: { status: 404, reason: 'NO_ACTIVE_DEVICE', message: 'No active device' } }),
+          { status: 404, statusText: 'Not Found' },
+        );
+      }
+      return new Response('', { status: 500 });
+    }) as typeof fetch,
+    async () => {
+      window.localStorage.setItem(
+        'lockin27:v1:spotify_tokens',
+        JSON.stringify({
+          accessToken: 'valid-token',
+          refreshToken: 'valid-refresh',
+          expiresAt: Date.now() + 3_600_000,
+          tokenType: 'Bearer',
+        }),
+      );
+      saveSpotifyProfile({ id: 'u1', displayName: 'Pulsika', product: 'premium' });
+
+      const checkRes = await checkSpotifyTierAndDevices();
+      assert.equal(checkRes.ok, false);
+      assert.equal(getStoredSpotifyTier(), 'premium');
+      assert.equal(loadSpotifyProfile()?.product, 'premium');
+      assert.equal(
+        formatSpotifyDiagnostic(loadSpotifyDiagnostic()),
+        'API: 403 · Forbidden: generic error',
+      );
+
+      // 404 NO_ACTIVE_DEVICE on playback also keeps premium intact
+      const playRes = await spotifyPlay(null);
+      assert.equal(playRes.ok, false);
+      assert.equal(getStoredSpotifyTier(), 'premium');
+    },
+  );
+});
+
+test('401 auto-refreshes access token via refresh_token and retries once cleanly', async () => {
+  let meCalls = 0;
+  let refreshCalls = 0;
+
+  await withMockBrowserEnv(
+    (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/api/token')) {
+        refreshCalls += 1;
+        const bodyStr = String(init?.body ?? '');
+        assert.ok(bodyStr.includes('grant_type=refresh_token'));
+        assert.ok(bodyStr.includes('refresh_token=ref-123'));
+        return new Response(
+          JSON.stringify({
+            access_token: 'fresh-access-token',
+            expires_in: 3600,
+            token_type: 'Bearer',
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith('/me')) {
+        meCalls += 1;
+        const authHeader = (init?.headers as Record<string, string>)?.Authorization;
+        if (meCalls === 1) {
+          assert.equal(authHeader, 'Bearer stale-token');
+          return new Response(
+            JSON.stringify({ error: { status: 401, message: 'The access token expired' } }),
+            { status: 401, statusText: 'Unauthorized' },
+          );
+        }
+        assert.equal(authHeader, 'Bearer fresh-access-token');
+        return new Response(
+          JSON.stringify({ id: 'u1', display_name: 'Pulsika', product: 'premium' }),
+          { status: 200 },
+        );
+      }
+      if (u.endsWith('/me/player/devices')) {
+        return new Response(
+          JSON.stringify({
+            devices: [{ id: 'dev-1', name: 'Desktop', type: 'Computer', is_active: true }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch,
+    async () => {
+      window.localStorage.setItem(
+        'lockin27:v1:spotify_tokens',
+        JSON.stringify({
+          accessToken: 'stale-token',
+          refreshToken: 'ref-123',
+          expiresAt: Date.now() + 3_600_000,
+          tokenType: 'Bearer',
+        }),
+      );
+
+      const res = await checkSpotifyTierAndDevices();
+      assert.equal(res.ok, true);
+      assert.equal(refreshCalls, 1);
+      assert.equal(meCalls, 2);
+      assert.equal(getStoredSpotifyTier(), 'premium');
+      assert.equal(
+        formatSpotifyDiagnostic(loadSpotifyDiagnostic()),
+        'API: 200 OK · product: premium · devices: 1',
+      );
+    },
+  );
+});
+
+test('tier sets to free ONLY on 200 OK /v1/me product !== premium OR playback 403 PREMIUM_REQUIRED', async () => {
+  await withMockBrowserEnv(
+    (async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes('/me/player/play')) {
+        return new Response(
+          JSON.stringify({
+            error: { status: 403, reason: 'PREMIUM_REQUIRED', message: 'Player command failed: Premium required' },
+          }),
+          { status: 403 },
+        );
+      }
+      return new Response('', { status: 204 });
+    }) as typeof fetch,
+    async () => {
+      window.localStorage.setItem(
+        'lockin27:v1:spotify_tokens',
+        JSON.stringify({
+          accessToken: 'valid-token',
+          refreshToken: 'valid-refresh',
+          expiresAt: Date.now() + 3_600_000,
+          tokenType: 'Bearer',
+        }),
+      );
+      saveSpotifyProfile({ id: 'u1', displayName: 'User', product: 'premium' });
+
+      const playRes = await spotifyPlay(null);
+      assert.equal(playRes.ok, false);
+      if (!playRes.ok) {
+        assert.equal(playRes.reason, 'premium_required');
+      }
+      assert.equal(getStoredSpotifyTier(), 'free');
+    },
+  );
 });
 
 test('isTokenExpiringSoon honors expiry buffer cleanly', () => {

@@ -71,17 +71,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Matte-obsidian translucent surfaces (zero backdrop-filter on charts, modals, and scrolling lists) */
+/* Matte-obsidian translucent surfaces (zero backdrop-filter anywhere in the app) */
 .obsidian-glass {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.05) 0%,
-    rgba(19, 19, 23, 0.88) 38%,
-    rgba(13, 13, 16, 0.94) 100%
+    rgba(255, 255, 255, 0.045) 0%,
+    rgba(19, 19, 23, 0.90) 36%,
+    rgba(13, 13, 16, 0.95) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
     0 20px 50px -24px rgba(0, 0, 0, 0.85);
 }
 
@@ -93,7 +93,7 @@
     rgba(22, 22, 26, 0.88) 42%,
     rgba(15, 15, 18, 0.94) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
     0 20px 48px -26px rgba(0, 0, 0, 0.9);

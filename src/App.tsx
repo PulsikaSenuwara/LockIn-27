@@ -71,6 +71,7 @@ export default function App() {
   const [route, setRoute] = useState<RouteState>({ view: 'home' });
   const [splashDone, setSplashDone] = useState<boolean>(() => isAutostart());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFocusSection, setSettingsFocusSection] = useState<'homeCards' | null>(null);
   const [authScreenManualOpen, setAuthScreenManualOpen] = useState(false);
   const [continuedOffline, setContinuedOffline] = useState(false);
   const [isSweeping, setIsSweeping] = useState(false);
@@ -667,13 +668,21 @@ export default function App() {
                 examDate={store.app_settings.examDate}
                 sessions={store.study_sessions}
                 todos={store.todos}
+                homeCards={store.app_settings.homeCards}
                 onAddTodo={handleAddTodo}
                 onToggleTodo={handleToggleTodo}
                 onDeleteTodo={handleDeleteTodo}
                 onOpenSubject={(subject, sourceEl) =>
                   navigateWithSweep({ view: 'subject', subject }, sourceEl)
                 }
-                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenCustomize={() => {
+                  setSettingsFocusSection('homeCards');
+                  setSettingsOpen(true);
+                }}
+                onOpenSettings={() => {
+                  setSettingsFocusSection(null);
+                  setSettingsOpen(true);
+                }}
               />
             )}
 
@@ -689,6 +698,10 @@ export default function App() {
                 attempts={store.mcq_attempts}
                 questionCountByUnit={questionCountByUnit}
                 onBack={(sourceEl) => navigateWithSweep({ view: 'home' }, sourceEl)}
+                onOpenSettings={() => {
+                  setSettingsFocusSection(null);
+                  setSettingsOpen(true);
+                }}
                 onStartStudy={(unitId, sourceEl) =>
                   navigateWithSweep({ view: 'study', subject: route.subject, unitId }, sourceEl)
                 }
@@ -778,12 +791,16 @@ export default function App() {
           {/* Settings & Local Backup Modal */}
           <SettingsModal
             open={settingsOpen}
+            focusSection={settingsFocusSection}
             settings={store.app_settings}
             pinnedPlaylists={store.pinned_playlists}
             spotify={spotify}
             supabaseAuth={supabaseAuth}
             onOpenAuthModal={() => setAuthScreenManualOpen(true)}
-            onClose={() => setSettingsOpen(false)}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsFocusSection(null);
+            }}
             onUpdateSettings={handleUpdateSettings}
             onAddPinnedPlaylist={handleAddPinnedPlaylist}
             onRemovePinnedPlaylist={handleRemovePinnedPlaylist}

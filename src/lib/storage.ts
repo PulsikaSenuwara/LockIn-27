@@ -57,6 +57,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   sweepTint: 'monochrome',
   bgMode: 'fluid',
   cursorShip: false,
+  homeCards: {
+    workedHours: true,
+    heatmap: true,
+    todos: true,
+  },
 };
 
 const VALID_SUBJECTS = new Set<SubjectId>(['biology', 'chemistry', 'physics']);
@@ -148,6 +153,22 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
       ? rec.spotifyMonochromeArt
       : DEFAULT_APP_SETTINGS.spotifyMonochromeArt;
 
+  const rawHomeCards = isRecord(rec.homeCards) ? rec.homeCards : {};
+  const homeCards = {
+    workedHours:
+      typeof rawHomeCards.workedHours === 'boolean'
+        ? rawHomeCards.workedHours
+        : DEFAULT_APP_SETTINGS.homeCards.workedHours,
+    heatmap:
+      typeof rawHomeCards.heatmap === 'boolean'
+        ? rawHomeCards.heatmap
+        : DEFAULT_APP_SETTINGS.homeCards.heatmap,
+    todos:
+      typeof rawHomeCards.todos === 'boolean'
+        ? rawHomeCards.todos
+        : DEFAULT_APP_SETTINGS.homeCards.todos,
+  };
+
   return {
     topicMedium,
     hasSelectedMedium,
@@ -160,6 +181,7 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     sweepTint,
     bgMode,
     cursorShip,
+    homeCards,
   };
 }
 

@@ -196,6 +196,12 @@ export interface BookPageIndexEntry {
   updatedAt: string;
 }
 
+export interface HomeCardsConfig {
+  workedHours: boolean;
+  heatmap: boolean;
+  todos: boolean;
+}
+
 export interface AppSettings {
   topicMedium: TopicMedium;
   hasSelectedMedium: boolean;
@@ -215,6 +221,8 @@ export interface AppSettings {
   bgMode: BackgroundMode;
   /** Optional desktop-only monochrome wireframe cursor spaceship */
   cursorShip: boolean;
+  /** Visibility toggles for Home Dashboard cards */
+  homeCards: HomeCardsConfig;
 }
 
 export interface LockInBackupPayload {
