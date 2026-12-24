@@ -1,0 +1,6 @@
+{
+  "name": "LockIn 27",
+  "description": "Private 2027 Sri Lanka G.C.E. A/L Bio Science exam preparation workspace with local-first study tracking, syllabus mastery, and classified past paper MCQs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,753 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Coffee,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  SkipForward,
+  StickyNote,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { SlideToConfirm } from './SlideToConfirm';
+import { MonochromeTabs } from './MonochromeTabs';
+import { RollingNumber } from './RollingNumber';
+import {
+  BACKDROP_VARIANTS,
+  MODAL_VARIANTS,
+  SPRING_UI,
+  TRANSITION_PANEL,
+} from '../lib/motion';
+import { SUBJECT_MAP, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
+import { ambientAudio } from '../lib/ambientAudio';
+import { formatTimerClock, getColomboDateKey } from '../lib/time';
+import type {
+  AmbientPresetId,
+  StudyPresetId,
+  StudySession,
+  SubjectId,
+  TopicMedium,
+} from '../types/lockin';
+
+interface StudyModeProps {
+  subject: SubjectId;
+  initialUnitId: string | null;
+  topicMedium: TopicMedium;
+  ambientPreset: AmbientPresetId;
+  ambientVolume: number;
+  onUpdateAmbient: (preset: AmbientPresetId, volume: number) => void;
+  onQuickNote: (noteText: string, unitId: string | null) => void;
+  onFinishSession: (session: StudySession | null, sourceEl: Element | null) => void;
+  onExitDiscard: (sourceEl: Element | null) => void;
+}
+
+const PRESET_CONFIG: Record<
+  StudyPresetId,
+  { label: string; workSeconds: number | null; breakSeconds: number }
+> = {
+  stopwatch: { label: 'Stopwatch', workSeconds: null, breakSeconds: 0 },
+  pomo25: { label: '25 / 5', workSeconds: 25 * 60, breakSeconds: 5 * 60 },
+  pomo50: { label: '50 / 10', workSeconds: 50 * 60, breakSeconds: 10 * 60 },
+  mcq2h: { label: '2h MCQ', workSeconds: 120 * 60, breakSeconds: 0 },
+  essay3h: { label: '3h Essay', workSeconds: 180 * 60, breakSeconds: 0 },
+};
+
+const AMBIENT_OPTIONS: readonly { value: AmbientPresetId; label: string }[] = [
+  { value: 'off', label: 'Silent' },
+  { value: 'rain', label: 'Soft Rain' },
+  { value: 'brown', label: 'Brown Noise' },
+  { value: 'hum', label: 'Quiet Hum' },
+];
+
+export function StudyMode({
+  subject,
+  initialUnitId,
+  topicMedium,
+  ambientPreset,
+  ambientVolume,
+  onUpdateAmbient,
+  onQuickNote,
+  onFinishSession,
+  onExitDiscard,
+}: StudyModeProps) {
+  const [unitId, setUnitId] = useState<string | null>(initialUnitId);
+  const [preset, setPreset] = useState<StudyPresetId>('pomo50');
+  const [intention, setIntention] = useState('');
+  const [editingIntention, setEditingIntention] = useState(false);
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [phase, setPhase] = useState<'work' | 'break'>('work');
+  const [elapsedWorkSeconds, setElapsedWorkSeconds] = useState(0);
+  const [phaseSeconds, setPhaseSeconds] = useState(0);
+
+  const [isMuted, setIsMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [idleFaded, setIdleFaded] = useState(false);
+
+  const [showQuickLog, setShowQuickLog] = useState(false);
+  const [quickNoteDraft, setQuickNoteDraft] = useState('');
+  const [quickNoteSaved, setQuickNoteSaved] = useState(false);
+  const [showExitPrompt, setShowExitPrompt] = useState(false);
+
+  const startedAtRef = useRef<string>(new Date().toISOString());
+  const intentionInputRef = useRef<HTMLInputElement | null>(null);
+  const quickNoteInputRef = useRef<HTMLInputElement | null>(null);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const idleTimerRef = useRef<number | null>(null);
+  const finishAnchorRef = useRef<HTMLDivElement | null>(null);
+  const idleFadedRef = useRef(false);
+  const lastIdleResetAtRef = useRef(0);
+  const pendingTimersRef = useRef<Set<number>>(new Set());
+
+  const scheduleCleanupTimeout = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      pendingTimersRef.current.delete(id);
+      fn();
+    }, ms);
+    pendingTimersRef.current.add(id);
+    return id;
+  }, []);
+
+  useEffect(() => {
+    const timers = pendingTimersRef.current;
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+      timers.clear();
+    };
+  }, []);
+
+  const meta = SUBJECT_MAP[subject];
+  const units = useMemo(() => getUnitsBySubject(subject), [subject]);
+  const selectedUnit = useMemo(
+    () => units.find((u) => u.id === unitId) ?? null,
+    [units, unitId],
+  );
+  const cfg = PRESET_CONFIG[preset];
+
+  // Display seconds: count-up for stopwatch, countdown for timed presets
+  const displaySeconds = useMemo(() => {
+    if (phase === 'break') {
+      return Math.max(0, cfg.breakSeconds - phaseSeconds);
+    }
+    if (cfg.workSeconds === null) {
+      return elapsedWorkSeconds;
+    }
+    return Math.max(0, cfg.workSeconds - phaseSeconds);
+  }, [phase, cfg, phaseSeconds, elapsedWorkSeconds]);
+
+  // Tick timer
+  useEffect(() => {
+    if (!isRunning) return;
+    const id = window.setInterval(() => {
+      if (phase === 'work') {
+        setElapsedWorkSeconds((s) => s + 1);
+        setPhaseSeconds((s) => {
+          const next = s + 1;
+          if (cfg.workSeconds !== null && next >= cfg.workSeconds) {
+            if (cfg.breakSeconds > 0) {
+              setPhase('break');
+              return 0;
+            }
+            setIsRunning(false);
+            return cfg.workSeconds;
+          }
+          return next;
+        });
+      } else {
+        setPhaseSeconds((s) => {
+          const next = s + 1;
+          if (next >= cfg.breakSeconds) {
+            setPhase('work');
+            return 0;
+          }
+          return next;
+        });
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isRunning, phase, cfg]);
+
+  // Screen Wake Lock API (gracefully optional if unsupported)
+  useEffect(() => {
+    let active = true;
+    const acquire = async () => {
+      if (!isRunning) return;
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (nav.wakeLock && active) {
+          wakeLockRef.current = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // Optional API — fail silently if unsupported or blocked
+      }
+    };
+    const release = async () => {
+      try {
+        await wakeLockRef.current?.release();
+      } catch {}
+      wakeLockRef.current = null;
+    };
+
+    if (isRunning) {
+      void acquire();
+    } else {
+      void release();
+    }
+    return () => {
+      active = false;
+      void release();
+    };
+  }, [isRunning]);
+
+  // Offline Web Audio ambient sync
+  useEffect(() => {
+    ambientAudio.setVolume(ambientVolume);
+    ambientAudio.setMuted(isMuted);
+    ambientAudio.setPreset(ambientPreset);
+  }, [ambientPreset, ambientVolume, isMuted]);
+
+  useEffect(() => {
+    return () => {
+      ambientAudio.stopAll();
+    };
+  }, []);
+
+  // 5-second idle auto-fade for secondary controls while running
+  // Guarded with refs + 250ms throttle so mousemove never triggers setState or timer churn per pixel
+  const resetIdleFade = useCallback(() => {
+    const now = performance.now();
+    if (idleFadedRef.current) {
+      idleFadedRef.current = false;
+      setIdleFaded(false);
+    }
+    if (now - lastIdleResetAtRef.current < 250 && idleTimerRef.current !== null) {
+      return;
+    }
+    lastIdleResetAtRef.current = now;
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+    if (isRunning && !editingIntention && !showQuickLog && !showExitPrompt) {
+      idleTimerRef.current = window.setTimeout(() => {
+        idleTimerRef.current = null;
+        idleFadedRef.current = true;
+        setIdleFaded(true);
+      }, 5000);
+    }
+  }, [isRunning, editingIntention, showQuickLog, showExitPrompt]);
+
+  useEffect(() => {
+    resetIdleFade();
+    const events = ['mousemove', 'pointerdown', 'keydown', 'touchstart'] as const;
+    events.forEach((ev) => window.addEventListener(ev, resetIdleFade, { passive: true }));
+    return () => {
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+      events.forEach((ev) => window.removeEventListener(ev, resetIdleFade));
+    };
+  }, [resetIdleFade]);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  const handleSkipBreak = useCallback(() => {
+    if (phase === 'break') {
+      setPhase('work');
+      setPhaseSeconds(0);
+    } else if (cfg.breakSeconds > 0) {
+      setPhase('break');
+      setPhaseSeconds(0);
+    }
+  }, [phase, cfg.breakSeconds]);
+
+  const handleCommitSession = useCallback(
+    (sourceEl: Element | null) => {
+      ambientAudio.stopAll();
+      setIsRunning(false);
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+      // Log exact studied duration (minimum 60s credit if user completes a short real test session >= 1s, or exact seconds)
+      const recordedSeconds = elapsedWorkSeconds > 0 ? Math.max(elapsedWorkSeconds, 60) : 0;
+      if (recordedSeconds <= 0) {
+        onFinishSession(null, sourceEl);
+        return;
+      }
+      const now = new Date();
+      const session: StudySession = {
+        id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        subject,
+        unitId,
+        preset,
+        intention: intention.trim(),
+        durationSeconds: recordedSeconds,
+        startedAt: startedAtRef.current,
+        endedAt: now.toISOString(),
+        dateKey: getColomboDateKey(now),
+      };
+      onFinishSession(session, sourceEl);
+    },
+    [elapsedWorkSeconds, intention, onFinishSession, preset, subject, unitId],
+  );
+
+  // Keyboard shortcuts: Space, M, F, S, L, N, Esc
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (showQuickLog) {
+          setShowQuickLog(false);
+          return;
+        }
+        if (editingIntention) {
+          setEditingIntention(false);
+          return;
+        }
+        setShowExitPrompt((v) => !v);
+        return;
+      }
+
+      if (isTyping || showExitPrompt) return;
+
+      const key = e.key.toLowerCase();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setIsRunning((r) => !r);
+      } else if (key === 'm') {
+        e.preventDefault();
+        setIsMuted((m) => !m);
+      } else if (key === 'f') {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (key === 's') {
+        e.preventDefault();
+        handleSkipBreak();
+      } else if (key === 'l') {
+        e.preventDefault();
+        setShowQuickLog((v) => {
+          const next = !v;
+          if (next) scheduleCleanupTimeout(() => quickNoteInputRef.current?.focus(), 20);
+          return next;
+        });
+      } else if (key === 'n') {
+        e.preventDefault();
+        setEditingIntention((v) => {
+          const next = !v;
+          if (next) scheduleCleanupTimeout(() => intentionInputRef.current?.focus(), 20);
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    editingIntention,
+    handleSkipBreak,
+    scheduleCleanupTimeout,
+    showExitPrompt,
+    showQuickLog,
+    toggleFullscreen,
+  ]);
+
+  const handlePresetChange = (nextPreset: StudyPresetId) => {
+    setPreset(nextPreset);
+    setPhase('work');
+    setPhaseSeconds(0);
+  };
+
+  const handleQuickNoteSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = quickNoteDraft.trim();
+    if (!cleaned) return;
+    onQuickNote(cleaned, unitId);
+    setQuickNoteDraft('');
+    setQuickNoteSaved(true);
+    scheduleCleanupTimeout(() => {
+      setQuickNoteSaved(false);
+      setShowQuickLog(false);
+    }, 800);
+  };
+
+  const secondaryOpacity = idleFaded ? 'opacity-15 hover:opacity-100' : 'opacity-100';
+
+  return (
+    <div
+      data-testid="study-mode-surface"
+      className="relative z-20 flex min-h-dvh w-full flex-col justify-between bg-[#050507]/95 px-5 py-6 sm:px-10 sm:py-8"
+    >
+      {/* Top minimal chrome — auto-fades after 5s idle while running */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 transition-opacity duration-[280ms] ${secondaryOpacity}`}
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex h-8 items-center rounded-full border border-white/15 bg-white/[0.06] px-3.5 text-xs font-semibold tracking-wide text-white">
+            {meta.name}
+          </span>
+
+          <label htmlFor="study-unit-select" className="sr-only">
+            Focus syllabus unit
+          </label>
+          <select
+            id="study-unit-select"
+            value={unitId ?? ''}
+            onChange={(e) => setUnitId(e.target.value || null)}
+            className={`h-8 max-w-[240px] truncate rounded-full border border-white/10 bg-white/[0.03] px-3 text-xs text-[#A1A1AA] focus:border-white/25 focus:text-white focus:outline-none ${
+              topicMedium === 'si' ? 'font-sinhala' : ''
+            }`}
+          >
+            <option value="">General {meta.name}</option>
+            {units.map((u) => (
+              <option key={u.id} value={u.id} className="bg-[#0A0A0C] text-white">
+                {String(u.order).padStart(2, '0')}. {getUnitTitle(u, topicMedium)}
+              </option>
+            ))}
+          </select>
+
+          {phase === 'break' && (
+            <span className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/25 bg-white/12 px-3 text-xs font-medium text-white">
+              <Coffee className="h-3.5 w-3.5" />
+              <span>Break</span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowQuickLog((v) => !v);
+              scheduleCleanupTimeout(() => quickNoteInputRef.current?.focus(), 20);
+            }}
+            aria-label="Quick log note (L)"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3.5 text-xs font-medium text-[#A1A1AA] hover:border-white/25 hover:text-white"
+          >
+            <StickyNote className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Quick Note</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? 'Exit fullscreen (F)' : 'Enter fullscreen (F)'}
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#A1A1AA] hover:border-white/25 hover:text-white"
+          >
+            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowExitPrompt(true)}
+            aria-label="Exit Study Mode (Esc)"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#A1A1AA] hover:border-white/25 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Center focal anchor: 1-line editable intention + giant rolling odometer timer */}
+      <div className="mx-auto flex w-full max-w-2xl flex-col items-center justify-center py-8 text-center">
+        {/* 1-line editable study intention */}
+        <div className="w-full max-w-md">
+          {editingIntention ? (
+            <input
+              ref={intentionInputRef}
+              type="text"
+              value={intention}
+              onChange={(e) => setIntention(e.target.value)}
+              onBlur={() => setEditingIntention(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') setEditingIntention(false);
+              }}
+              placeholder="Write a single focus intention for this block..."
+              aria-label="Study intention"
+              className="w-full border-b border-white/30 bg-transparent py-1 text-center text-sm text-white placeholder:text-[#52525B] focus:outline-none sm:text-base"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingIntention(true);
+                scheduleCleanupTimeout(() => intentionInputRef.current?.focus(), 20);
+              }}
+              className="mx-auto block max-w-full truncate rounded-lg px-3 py-1 text-sm text-[#A1A1AA] transition-colors hover:text-white sm:text-base"
+            >
+              {intention.trim() ||
+                (selectedUnit
+                  ? `Focus: ${getUnitTitle(selectedUnit, topicMedium)}`
+                  : 'Click or press N to set a 1-line study intention')}
+            </button>
+          )}
+        </div>
+
+        {/* Giant Rolling Tabular Timer */}
+        <div className="mt-6">
+          <RollingNumber
+            value={formatTimerClock(displaySeconds)}
+            ariaLabel={`Study timer ${formatTimerClock(displaySeconds)}`}
+            className="text-[clamp(4.25rem,15vw,9.5rem)] font-extrabold leading-none tracking-[-0.05em] text-white"
+          />
+        </div>
+
+        <p className="mt-4 text-xs text-[#52525B] tabular-nums">
+          Logged this session: {formatTimerClock(elapsedWorkSeconds)}
+          {phase === 'break' ? ' · On break' : isRunning ? ' · Locked in' : ' · Paused'}
+        </p>
+
+        {/* Primary Play/Pause + Break Skip Controls */}
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => setIsRunning((r) => !r)}
+            className="inline-flex h-12 min-w-[152px] items-center justify-center gap-2 rounded-full bg-white px-7 text-sm font-semibold text-[#0A0A0C] transition-transform hover:bg-[#E4E4E7] active:scale-[0.98]"
+          >
+            {isRunning ? (
+              <>
+                <Pause className="h-4 w-4 fill-current" />
+                <span>Pause</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-4 w-4 fill-current" />
+                <span>{elapsedWorkSeconds > 0 ? 'Resume' : 'Start Focus'}</span>
+              </>
+            )}
+          </button>
+
+          {cfg.breakSeconds > 0 && (
+            <button
+              type="button"
+              onClick={handleSkipBreak}
+              className={`inline-flex h-12 items-center gap-2 rounded-full border border-white/12 bg-white/[0.04] px-5 text-xs font-medium text-[#A1A1AA] transition-[opacity,border-color,color] duration-[180ms] hover:border-white/25 hover:text-white ${secondaryOpacity}`}
+            >
+              {phase === 'break' ? (
+                <>
+                  <SkipForward className="h-4 w-4" />
+                  <span>Skip Break</span>
+                </>
+              ) : (
+                <>
+                  <Coffee className="h-4 w-4" />
+                  <span>Take Break</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+
+        {/* Preset Selector */}
+        <div className={`mt-7 transition-opacity duration-[280ms] ${secondaryOpacity}`}>
+          <MonochromeTabs
+            aria-label="Study timer presets"
+            value={preset}
+            onValueChange={(v) => handlePresetChange(v as StudyPresetId)}
+            size="sm"
+            options={(Object.keys(PRESET_CONFIG) as StudyPresetId[]).map((key) => ({
+              value: key,
+              label: PRESET_CONFIG[key].label,
+            }))}
+          />
+        </div>
+
+        {/* Quick Log Note inline bar (shortcut L) */}
+        {showQuickLog && (
+          <form
+            onSubmit={handleQuickNoteSubmit}
+            className="mt-6 flex w-full max-w-md items-center gap-2 rounded-2xl border border-white/15 bg-white/[0.05] p-2"
+          >
+            <input
+              ref={quickNoteInputRef}
+              type="text"
+              value={quickNoteDraft}
+              onChange={(e) => setQuickNoteDraft(e.target.value)}
+              placeholder="Quick note or mistake to save under this subject..."
+              aria-label="Quick study note"
+              className="h-9 min-w-0 flex-1 bg-transparent px-2.5 text-sm text-white placeholder:text-[#52525B] focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="h-9 shrink-0 rounded-xl bg-white px-3.5 text-xs font-semibold text-[#0A0A0C]"
+            >
+              {quickNoteSaved ? 'Saved' : 'Save'}
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Bottom bar: Offline Ambient Audio Pill + Monochrome GlassSlideToConfirm Finish Session */}
+      <div
+        className={`mx-auto flex w-full max-w-3xl flex-col items-center justify-between gap-4 transition-opacity duration-[280ms] md:flex-row ${secondaryOpacity}`}
+      >
+        {/* Built-in Offline Ambient Audio Pill */}
+        <div className="flex flex-wrap items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5">
+          <button
+            type="button"
+            onClick={() => setIsMuted((m) => !m)}
+            aria-label={isMuted ? 'Unmute ambient audio (M)' : 'Mute ambient audio (M)'}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-[#A1A1AA] hover:bg-white/10 hover:text-white"
+          >
+            {isMuted || ambientPreset === 'off' ? (
+              <VolumeX className="h-4 w-4" />
+            ) : (
+              <Volume2 className="h-4 w-4 text-white" />
+            )}
+          </button>
+
+          <div className="flex items-center gap-1" role="group" aria-label="Ambient soundscape">
+            {AMBIENT_OPTIONS.map((opt) => {
+              const active = ambientPreset === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    if (isMuted && opt.value !== 'off') setIsMuted(false);
+                    onUpdateAmbient(opt.value, ambientVolume);
+                  }}
+                  aria-pressed={active}
+                  className={`relative h-7 rounded-full px-2.5 text-xs transition-colors duration-[180ms] whitespace-nowrap ${
+                    active ? 'text-[#0A0A0C] font-semibold' : 'text-[#A1A1AA] hover:text-white'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="study-ambient-active-pill"
+                      transition={SPRING_UI}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 rounded-full bg-white"
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {ambientPreset !== 'off' && (
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={ambientVolume}
+              onChange={(e) => onUpdateAmbient(ambientPreset, Number(e.target.value))}
+              aria-label="Ambient audio volume"
+              className="h-1 w-16 cursor-pointer accent-white"
+            />
+          )}
+        </div>
+
+        {/* Lightweight monochrome SlideToConfirm for Finish Session */}
+        <div ref={finishAnchorRef} className="w-full max-w-[290px]">
+          <SlideToConfirm
+            successLabel="Session Logged"
+            aria-label="Slide to finish and log study session"
+            onConfirm={() => {
+              handleCommitSession(finishAnchorRef.current);
+            }}
+          >
+            Slide to Finish Session
+          </SlideToConfirm>
+        </div>
+      </div>
+
+      {/* Subtle keyboard legend on desktop */}
+      <p
+        className={`mt-4 hidden text-center text-[11px] text-[#52525B] transition-opacity duration-[280ms] sm:block ${secondaryOpacity}`}
+      >
+        Space Play/Pause · M Mute · F Fullscreen · S Break · L Quick Note · N Intention · Esc Exit
+      </p>
+
+      {/* Exit Confirmation Dialog */}
+      <AnimatePresence>
+        {showExitPrompt && (
+          <motion.div
+            key="study-exit-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="study-exit-title"
+            variants={BACKDROP_VARIANTS}
+            initial="hidden"
+            animate="visible"
+            exit="hidden"
+            transition={TRANSITION_PANEL}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/84 p-4"
+          >
+            <motion.div
+              key="study-exit-panel"
+              variants={MODAL_VARIANTS}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              transition={TRANSITION_PANEL}
+              className="obsidian-glass w-full max-w-sm rounded-[24px] p-6 will-change-transform"
+            >
+              <h2 id="study-exit-title" className="text-lg font-bold text-white">
+                Leave Study Mode?
+              </h2>
+              <p className="mt-2 text-sm text-[#A1A1AA] tabular-nums">
+                {elapsedWorkSeconds > 0
+                  ? `You have ${formatTimerClock(elapsedWorkSeconds)} studied in this session.`
+                  : 'No study time has been recorded yet.'}
+              </p>
+              <div className="mt-6 flex flex-col gap-2.5">
+                {elapsedWorkSeconds > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => handleCommitSession(e.currentTarget)}
+                    className="h-11 w-full rounded-xl bg-white text-sm font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+                  >
+                    Save Session &amp; Exit
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    ambientAudio.stopAll();
+                    onExitDiscard(e.currentTarget);
+                  }}
+                  className="h-11 w-full rounded-xl border border-white/15 bg-white/[0.06] text-sm font-medium text-white transition-colors duration-[180ms] hover:bg-white/12"
+                >
+                  Exit Without Saving
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExitPrompt(false)}
+                  className="h-10 w-full rounded-xl text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:text-white"
+                >
+                  Return to Session
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
