@@ -1,54 +1,87 @@
 # LockIn 27
 
-A pure-monochrome, matte-obsidian Hosted PWA and native Android Home Screen Widget for 2027 Sri Lanka G.C.E. A/L Bio Science exam preparation (Biology, Chemistry, Physics).
+A minimalist, monochrome study command center for **2027 Sri Lanka G.C.E. A/L Bio Science** (**Biology · Chemistry · Physics**). Built as an installable **PWA** with an optional **native Android APK** that includes a monochrome home-screen widget.
 
-- **Local-first & Offline-ready**: Works immediately using `localStorage` + Workbox PWA caching even before connecting Supabase.
-- **Zero-bloat performance**: 0 WebGL contexts, zero `backdrop-filter` blur, zero browser permissions (`geolocation`, camera, microphone). Hardcoded `Asia/Colombo (+05:30)` time boundaries.
+- **Web App (PWA):** [https://lockin27.vercel.app](https://lockin27.vercel.app)
+- **Android APK (with Native Home-Screen Widget):** [Download latest `LockIn27.apk`](https://github.com/PulsikaSenuwara/LockIn-27/releases/latest/download/LockIn27.apk)
 
 ---
 
-## Production Deployment Guide
+## Features
 
-### 1. Set Up Supabase Schema & Admin Access
-1. Create a free Supabase project at [supabase.com](https://supabase.com).
-2. Open **SQL Editor → New Query**, paste the full contents of [`supabase/schema.sql`](./supabase/schema.sql), and click **Run**.
-   - This creates all strict-RLS per-user tables, the shared bilingual 35-unit NIE syllabus (`syllabus_units`), shared `mcq_questions`, `books_vault`, `books_page_index`, and the private `wiwarana-pdfs` Storage bucket for your own self-authored original Wiwarana PDFs.
-3. After signing up your own account in the deployed app, copy your **User UID** from **Authentication → Users** and promote yourself to admin in SQL Editor:
+- **Minimal Customizable Dashboard** — Bare rolling-odometer 2027 A/L exam countdown, 3 large subject buttons (**Biology · Chemistry · Physics**), side-by-side **Worked Hours Graph** (`7D / 14D / 30D`, zero sliders) & **All-Subjects Consistency Heatmap**, and a clean **To-Do List**. Toggle any card on/off inside Settings.
+- **35 Bilingual Syllabus Units** — Official NIE Biology (10), Chemistry (14), and Physics (11) units in **English** or **Sinhala** (`topicMedium` persisted per account), with neutral monochrome mastery tags (`Weak · Revising · Rusty · Solid`).
+- **Distraction-Free Study Mode** — Extra-dark focus timer (`Stopwatch`, `Pomodoro 25/5 & 50/10`, `2h MCQ`, `3h Essay`), Screen Wake Lock, 5s idle auto-fade, keyboard shortcuts (`Space / M / F / S / L / N / Esc`), slide-to-confirm finish, and auto-logged subject hours.
+- **Past Paper Questions & Wiwarana Drawer** — Classified by unit, Full-Year 50-MCQ Paper Mode (options `1–5`), Smart Retry for wrong/flagged questions, bulk CSV/JSON import, 1-click error tagging, and a **Wiwarana** drawer supporting owner-authored PDFs (via signed URLs) or local BYO PDFs mapped by year & page offset.
+- **Audio & Spotify Connect** — Offline Web Audio ambient presets (**Soft Rain**, **Brown Noise**, **Quiet Hum**) plus Spotify Web API PKCE remote control (Premium remote playback + Free deep-link launchers, with cross-device refresh-token sync inside your private account row).
+- **Native Android Home-Screen Widget** — Minimal monochrome Capacitor Android widget displaying days left, today's worked hours, Bio/Chem/Phys breakdown, and your next to-do. Auto-provisions a per-user hashed API token on sign-in inside the APK.
+- **Zero-WebGL Performance** — Pure CSS matte-obsidian surfaces, GPU-only button-origin radial lens warp transitions (`Monochrome` or `Blue Lens`), optional `Fluid` / `Galaxy` backgrounds, and optional desktop cursor spaceship.
+
+---
+
+## Tech Stack
+
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS, `vite-plugin-pwa`
+- **Backend & Auth:** Supabase (PostgreSQL + RLS + Auth + private Storage)
+- **Hosting & Serverless API:** Vercel (`/api/widget-summary.ts`)
+- **Mobile & Widget:** Capacitor + native Kotlin `AppWidgetProvider`, compiled in the cloud via **GitHub Actions** (no local Android Studio required)
+
+---
+
+## Installation
+
+### Option 1 — Web App (PWA)
+Open [https://lockin27.vercel.app](https://lockin27.vercel.app) and use your browser menu → **Install app / Add to Home Screen** (or **Settings → Install LockIn 27 App**). Works on Android, iOS, and Desktop.
+
+### Option 2 — Android APK (Includes Native Widget)
+1. Download [`LockIn27.apk`](https://github.com/PulsikaSenuwara/LockIn-27/releases/latest/download/LockIn27.apk).
+2. Install it on your Android device (*allow installs from unknown sources once if prompted*).
+3. Open **LockIn 27** and sign in — your account's widget token syncs automatically.
+4. Long-press your home screen → **Widgets** → add **LockIn 27**.
+
+Because the APK loads the live Vercel web app, future web updates appear automatically without reinstalling.
+
+---
+
+## Self-Hosting Setup
+
+### 1. Supabase
+1. Create a new Supabase project (recommended region: **Singapore / `ap-southeast-1`**).
+2. Open **SQL Editor** and run `supabase/schema.sql`, then ensure permissions are granted:
    ```sql
-   insert into public.app_admins (user_id)
-   values ('YOUR-AUTH-USER-UUID');
+   grant usage on schema public to anon, authenticated;
+   grant select, insert, update, delete on all tables in schema public to authenticated;
+   grant usage, select on all sequences in schema public to authenticated;
+   alter table app_settings add column if not exists spotify_refresh_token text;
    ```
-   Only users in `app_admins` can write to shared library tables or upload original Wiwarana PDFs to `wiwarana-pdfs`.
+3. Under **Authentication → Sign In / Providers**, enable **Allow new users to sign up**.
+4. Under **Authentication → URL Configuration**, set **Site URL** to your deployed domain and add `https://YOUR_DOMAIN/**` to **Redirect URLs**.
+5. After creating your account, grant yourself admin access (to upload shared Wiwarana PDFs and manage shared MCQs):
+   ```sql
+   insert into app_admins (user_id) values ('YOUR_USER_UID');
+   ```
 
-### 2. Enable Open Registration in Supabase Auth
-1. Go to **Authentication → Providers → Email** and verify **Email** is enabled.
-2. Go to **Authentication → Settings (User Signups)** and ensure **Allow new users to sign up** is turned **ON**.
-3. Under **Authentication → URL Configuration**, set your **Site URL** to your deployed Vercel URL (e.g. `https://lockin27.vercel.app`) and add it to **Redirect URLs**.
+### 2. Vercel Deployment & Environment Variables
+Import the repository into Vercel and add:
 
-### 3. Deploy to Vercel (from Private GitHub)
-1. Push this repository to a private GitHub repository and import it in [vercel.com](https://vercel.com).
-2. Add the following **Environment Variables** in Vercel Project Settings (see [`.env.example`](./.env.example)):
-   - `VITE_SUPABASE_URL` — your Supabase project URL
-   - `VITE_SUPABASE_ANON_KEY` — your Supabase public anon key
-   - `VITE_SPOTIFY_CLIENT_ID` — optional Spotify PKCE Client ID (no secret required)
-   - `SUPABASE_URL` — same Supabase project URL (server-side `/api/widget-summary.ts`)
-   - `SUPABASE_SERVICE_ROLE_KEY` — Supabase Service Role key (**server-side only — never prefix with `VITE_`**)
-3. Deploy. Your PWA and `/api/widget-summary` serverless endpoint are now live.
+| Variable | Scope | Description |
+| :--- | :--- | :--- |
+| `VITE_SUPABASE_URL` | Client & Build | Full Supabase Project URL (`https://<id>.supabase.co`) |
+| `VITE_SUPABASE_ANON_KEY` | Client & Build | Supabase Publishable / `anon` key |
+| `VITE_SPOTIFY_CLIENT_ID` | Client & Build | Spotify Developer App Client ID (PKCE, optional) |
+| `SUPABASE_URL` | Server only | Same Supabase Project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server only | Supabase Secret / `service_role` key (used by `/api/widget-summary.ts`) |
+| `VITE_APK_DOWNLOAD_URL` | Optional | Override APK release download link |
 
-### 4. Configure Spotify Developer Dashboard (Optional)
-1. Open [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and create a **Web API** app.
-2. Under **Redirect URIs**, register your exact deployed origin with a trailing slash:
-   - `https://YOUR_VERCEL_DOMAIN.vercel.app/`
-3. Copy the **Client ID** into `VITE_SPOTIFY_CLIENT_ID` on Vercel (no client secret needed — LockIn 27 uses OAuth 2.0 PKCE directly in the browser, with zero iframe or Web Playback SDK).
-4. **Development Mode Note**: While your Spotify app is in Development Mode, Spotify allows up to **25 allowlisted user emails** under **User Management** in the Spotify Developer Dashboard. Add your email and your study friends' Spotify emails there. (Offline Ambient audio and Pinned Playlist deep links work even without Spotify sign-in.)
+> **Security:** Never commit `.env` files or place `SUPABASE_SERVICE_ROLE_KEY` in client code or `VITE_*` variables.
 
-### 5. Build & Install the Android APK + Native Home Widget (No Android Studio)
-1. In your GitHub repository, go to **Settings → Secrets and variables → Actions** and add:
-   - `CAPACITOR_SERVER_URL` = `https://YOUR_VERCEL_DOMAIN.vercel.app`
-   - Optional: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_SPOTIFY_CLIENT_ID`
-2. Open the **Actions** tab → select **Build Android APK** → click **Run workflow**.
-3. Wait ~3–4 minutes for GitHub Actions to assemble the APK, then download the **`LockIn27-android-debug`** artifact (`app-debug.apk`).
-4. Install the APK on your Android phone, open **LockIn 27 → Settings → Cloud Sync**, sign in, and generate an **Android Widget API Token**.
-   - Inside the Capacitor Android app, generating a token automatically syncs it to the native home screen widget via `LockInWidgetBridge`.
-5. Long-press your Android home screen → **Widgets → LockIn 27** → drop the resizable `4×2` monochrome obsidian widget onto your home screen.
-   - Because the wrapper APK loads your live Vercel PWA, future web updates appear automatically without rebuilding the APK.
+### 3. Spotify Developer App (Optional)
+1. Create an app at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) using **Web API**.
+2. Add your exact Redirect URI (including trailing `/`): `https://YOUR_DOMAIN/` (and `http://127.0.0.1:5173/` for local dev — Spotify rejects `localhost`).
+3. Under **User Management**, allowlist your test emails (Spotify's February 2026 Development Mode rules require a Premium developer account and cap Development Mode apps at 5 authorized users).
+
+### 4. Building the Android APK via GitHub Actions
+1. Add a repository secret in **GitHub → Settings → Secrets and variables → Actions**:
+   - `CAPACITOR_SERVER_URL`: your live Vercel URL (e.g., `https://lockin27.vercel.app`, no trailing slash).
+2. Go to **Actions → Build Android APK → Run workflow**.
+3. Download the **`LockIn27-android-debug`** artifact, unzip it, rename `app-debug.apk` to `LockIn27.apk`, and attach it to a new GitHub Release.
