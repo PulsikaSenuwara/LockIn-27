@@ -53,6 +53,8 @@ interface SettingsModalProps {
   pinnedPlaylists: PinnedPlaylist[];
   spotify: UseSpotifyAuthResult;
   supabaseAuth: UseSupabaseAuthResult;
+  adminMode: boolean;
+  onToggleAdminMode: (enabled: boolean) => void;
   onOpenAuthModal: () => void;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
@@ -69,6 +71,8 @@ export function SettingsModal({
   pinnedPlaylists,
   spotify,
   supabaseAuth,
+  adminMode,
+  onToggleAdminMode,
   onOpenAuthModal,
   onClose,
   onUpdateSettings,
@@ -197,21 +201,22 @@ export function SettingsModal({
           animate="visible"
           exit="hidden"
           transition={TRANSITION_PANEL}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-3 sm:p-6"
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
         >
           <motion.div
             key="settings-modal-panel"
+            data-testid="settings-modal-panel"
             variants={MODAL_VARIANTS}
             initial="hidden"
             animate="visible"
             exit="exit"
             transition={TRANSITION_PANEL}
-            className="obsidian-glass flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-[28px] will-change-transform"
+            className="obsidian-glass flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] will-change-transform"
           >
-            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] px-6 py-4 sm:px-7 sm:py-5">
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.18] px-5 py-4 sm:px-8 sm:py-5">
               <h2 id="settings-modal-title" className="text-xl font-bold tracking-tight text-white">
                 Settings
               </h2>
@@ -219,15 +224,14 @@ export function SettingsModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close Settings"
-                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#A1A1AA] transition-colors duration-[180ms] hover:text-white"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/12 bg-white/[0.04] text-[#A1A1AA] transition-colors duration-[180ms] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 sm:px-7 sm:py-6">
-              {/* 1. Syllabus unit medium */}
-              {/* 0. Display Name (shown in Dashboard greeting) */}
+            <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5 sm:px-8 sm:py-6">
+              {/* 0. Display Name */}
               <div data-testid="settings-display-name-section">
                 <div className="flex items-center gap-2">
                   <User className="h-4 w-4 text-[#A1A1AA]" />
@@ -235,9 +239,6 @@ export function SettingsModal({
                     Display Name
                   </label>
                 </div>
-                <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                  Shown in your Dashboard greeting above the countdown.
-                </p>
                 <form onSubmit={handleSaveDisplayName} noValidate className="mt-2.5 flex gap-2">
                   <input
                     id="settings-display-name"
@@ -275,7 +276,7 @@ export function SettingsModal({
                 )}
               </div>
 
-              <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
+              <div className="flex items-center justify-between gap-4 border-t border-white/[0.18] pt-6">
                 <div>
                   <p className="text-sm font-medium text-white">Syllabus Unit Medium</p>
                   <p className="mt-0.5 text-xs text-[#A1A1AA]">
@@ -296,32 +297,10 @@ export function SettingsModal({
                 />
               </div>
 
-              {/* 2. Cursor Spaceship (desktop pointer only) */}
-              <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
-                <div>
-                  <p className="text-sm font-medium text-white">Cursor Spaceship</p>
-                  <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                    Subtle monochrome pointer craft (desktop only).
-                  </p>
-                </div>
-                <MonochromeTabs
-                  aria-label="Cursor spaceship"
-                  value={settings.cursorShip ? 'on' : 'off'}
-                  onValueChange={(v) =>
-                    onUpdateSettings({ cursorShip: v === 'on' })
-                  }
-                  size="sm"
-                  options={[
-                    { value: 'off', label: 'Off' },
-                    { value: 'on', label: 'On' },
-                  ]}
-                />
-              </div>
-
-              {/* 3. Home Dashboard Cards (Reorderable below pinned Subjects) */}
+              {/* 2. Home Dashboard Cards (Reorderable below pinned Subjects) */}
               <div
                 data-testid="settings-home-cards-section"
-                className="border-t border-white/[0.08] pt-5"
+                className="border-t border-white/[0.18] pt-6"
               >
                 {(() => {
                   const orderedCards = sanitizeHomeCardOrder(settings.homeCardOrder);
@@ -427,7 +406,7 @@ export function SettingsModal({
                                   <span className="text-[11px] text-[#71717A]">Side-by-side</span>
                                 </div>
 
-                                <div className="mt-2 space-y-2 border-t border-white/[0.06] pt-2 pl-2">
+                                <div className="mt-2 space-y-2 border-t border-white/[0.12] pt-2 pl-2">
                                   <div className="flex items-center justify-between gap-3">
                                     <span className="text-xs text-[#A1A1AA]">
                                       Worked Hours Graph
@@ -535,7 +514,7 @@ export function SettingsModal({
               {/* 5. Audio & Spotify */}
               <div
                 data-testid="settings-spotify-section"
-                className="border-t border-white/[0.08] pt-5"
+                className="border-t border-white/[0.18] pt-6"
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
@@ -790,7 +769,7 @@ export function SettingsModal({
               {/* 6. Cloud Account (Supabase Open Registration) */}
               <div
                 data-testid="settings-supabase-section"
-                className="border-t border-white/[0.08] pt-5"
+                className="border-t border-white/[0.18] pt-6"
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
@@ -806,7 +785,7 @@ export function SettingsModal({
                     }`}
                   >
                     {supabaseAuth.user
-                      ? supabaseAuth.isAdmin
+                      ? supabaseAuth.isAdmin && adminMode
                         ? 'Synced · Admin'
                         : 'Synced'
                       : 'Local-only'}
@@ -856,7 +835,7 @@ export function SettingsModal({
                 )}
               </div>
 
-              {/* 6b. Admin Access Management (Strictly visible to verified public.app_admins only) */}
+              {/* 6b. Admin Mode & Admin Access (Strictly visible to verified public.app_admins only) */}
               {shouldShowAdminAccessSection({
                 supabaseConfigured: supabaseAuth.configured,
                 isAuthenticated: Boolean(supabaseAuth.user),
@@ -868,6 +847,8 @@ export function SettingsModal({
                     currentUserId={supabaseAuth.user.id}
                     isAdmin={supabaseAuth.isAdmin}
                     supabaseConfigured={supabaseAuth.configured}
+                    adminMode={adminMode}
+                    onToggleAdminMode={onToggleAdminMode}
                   />
                 )}
 
@@ -875,7 +856,7 @@ export function SettingsModal({
               {supabaseAuth.isNativeWidgetHost && (
                 <div
                   data-testid="settings-android-widget-row"
-                  className="border-t border-white/[0.08] pt-5"
+                  className="border-t border-white/[0.18] pt-6"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
                     <div className="flex min-w-0 items-center gap-2">
@@ -957,7 +938,7 @@ export function SettingsModal({
               )}
 
               {/* 8. Export / Import JSON backup */}
-              <div className="border-t border-white/[0.08] pt-5">
+              <div className="border-t border-white/[0.18] pt-6">
                 <p className="text-sm font-medium text-white">Local Data Backup</p>
                 <p className="mt-0.5 text-xs text-[#A1A1AA]">
                   Export or restore sessions, tasks, syllabus states, MCQs, logs, resources,
@@ -1002,7 +983,7 @@ export function SettingsModal({
 
               {/* 9. Install LockIn 27 App (PWA / Android APK chooser — hidden inside native APK) */}
               {!supabaseAuth.isNativeWidgetHost && (
-                <div className="border-t border-white/[0.08] pt-5">
+                <div className="border-t border-white/[0.18] pt-6">
                   <button
                     type="button"
                     data-testid="settings-install-app-btn"

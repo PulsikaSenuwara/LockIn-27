@@ -22,7 +22,15 @@ import {
   normalizePaperPack,
   parsePaperPackZip,
   sanitizeAnswersMap,
+  type ParsedPaperPackZip,
+  type ParsedZipImageAsset,
 } from './paperPacks';
+import {
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_RETRY_DELAYS_MS,
+  DEFAULT_UPLOAD_CONCURRENCY,
+  runThrottledUploadQueue,
+} from './uploadQueue';
 import { hydrateStoreState, sanitizeHomeCardOrder } from './storage';
 import {
   resolveStudySessionSource,
@@ -238,8 +246,7 @@ export function extractRemoteAppSettings(
       : fallback.topicMedium,
     hasSelectedMedium: hasRemoteMedium || fallback.hasSelectedMedium,
     examDate: DEFAULT_EXAM_DATE,
-    cursorShip:
-      typeof sRow.cursor_ship === 'boolean' ? sRow.cursor_ship : fallback.cursorShip,
+    cursorShip: true,
     mcqInvertImages:
       typeof sRow.mcq_invert_images === 'boolean'
         ? sRow.mcq_invert_images
@@ -265,7 +272,7 @@ export function buildAppSettingsUpsertPayload(
     exam_date: DEFAULT_EXAM_DATE,
     bg_mode: 'galaxy',
     sweep_tint: 'monochrome',
-    cursor_ship: settings.cursorShip,
+    cursor_ship: true,
     pinned_playlists: pinnedPlaylists,
     updated_at: new Date().toISOString(),
   };
@@ -1050,20 +1057,168 @@ export interface AdminUploadProgress {
   stage: 'validating' | 'uploading' | 'saving';
   completed: number;
   total: number;
+  currentPath?: string;
+}
+
+export interface AdminUploadFailedAsset {
+  storagePath: string;
+  error: string;
+}
+
+export interface PendingAdminPaperPackUpload {
+  pack: ParsedPaperPackZip;
+  userId: string;
+  totalAssets: number;
+  succeededPaths: string[];
+  failedAssets: ParsedZipImageAsset[];
+}
+
+export type AdminPaperPackUploadResult =
+  | { pack: PaperPack; warnings: string[] }
+  | {
+      error: string;
+      failedFiles?: AdminUploadFailedAsset[];
+      pendingUpload?: PendingAdminPaperPackUpload;
+    };
+
+async function executeAdminPaperPackUpload(params: {
+  pack: ParsedPaperPackZip;
+  userId: string;
+  assetsToUpload: readonly ParsedZipImageAsset[];
+  alreadySucceededPaths: readonly string[];
+  totalAssets: number;
+  onProgress?: (progress: AdminUploadProgress) => void;
+}): Promise<AdminPaperPackUploadResult> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { error: 'Supabase is not configured.' };
+  }
+  if (!params.userId) {
+    return { error: 'Admin authentication required.' };
+  }
+
+  const { pack, userId, assetsToUpload, alreadySucceededPaths, totalAssets } = params;
+  const allowWiwarana = isWiwaranaAllowedForSubject(pack.subject);
+
+  params.onProgress?.({
+    stage: 'uploading',
+    completed: alreadySucceededPaths.length,
+    total: totalAssets,
+  });
+
+  const queueResult = await runThrottledUploadQueue({
+    items: assetsToUpload,
+    concurrency: DEFAULT_UPLOAD_CONCURRENCY,
+    maxRetries: DEFAULT_MAX_RETRIES,
+    retryDelaysMs: DEFAULT_RETRY_DELAYS_MS,
+    initialCompletedCount: alreadySucceededPaths.length,
+    totalCount: totalAssets,
+    onProgress: (p) => {
+      params.onProgress?.({
+        stage: 'uploading',
+        completed: p.completed,
+        total: p.total,
+        currentPath: p.currentPath,
+      });
+    },
+    uploadFn: async (asset) => {
+      const contentType = asset.mimeType === 'image/png' ? 'image/png' : 'image/webp';
+      const blob = new Blob([asset.bytes.buffer as ArrayBuffer], { type: contentType });
+      const { error } = await client.storage
+        .from(PAPER_PACKS_STORAGE_BUCKET)
+        .upload(asset.storagePath, blob, {
+          contentType,
+          upsert: true,
+        });
+      return { error: error ?? null };
+    },
+  });
+
+  if (queueResult.failed.length > 0) {
+    const succeededPaths = [
+      ...alreadySucceededPaths,
+      ...queueResult.succeeded.map((a) => a.storagePath),
+    ];
+    const failedFiles: AdminUploadFailedAsset[] = queueResult.failed.map((f) => ({
+      storagePath: f.storagePath,
+      error: f.error,
+    }));
+
+    return {
+      error: `${failedFiles.length} of ${totalAssets} ${failedFiles.length === 1 ? 'file' : 'files'} failed after ${DEFAULT_MAX_RETRIES} retries. Already uploaded ${succeededPaths.length} / ${totalAssets}.`,
+      failedFiles,
+      pendingUpload: {
+        pack,
+        userId,
+        totalAssets,
+        succeededPaths,
+        failedAssets: queueResult.failed.map((f) => f.item),
+      },
+    };
+  }
+
+  // Only upsert public.paper_packs once ALL required images have uploaded successfully
+  params.onProgress?.({ stage: 'saving', completed: totalAssets, total: totalAssets });
+
+  const nowIso = new Date().toISOString();
+  const rowPayload = {
+    id: pack.id,
+    subject: pack.subject,
+    year: pack.year,
+    total_questions: pack.totalQuestions,
+    question_paths: pack.questionPaths,
+    wiwarana_paths: allowWiwarana ? pack.wiwaranaPaths : {},
+    answers: pack.answers,
+    has_answers: pack.hasAnswers,
+    has_wiwarana: allowWiwarana ? pack.hasWiwarana : false,
+    storage_prefix: pack.storagePrefix,
+    uploaded_by: userId,
+    updated_at: nowIso,
+  };
+
+  const { data, error: dbError } = await client
+    .from('paper_packs')
+    .upsert(rowPayload, { onConflict: 'id' })
+    .select('*')
+    .single();
+
+  if (dbError || !data) {
+    return {
+      error: dbError?.message || 'Failed saving paper pack metadata. Admin permissions required.',
+      pendingUpload: {
+        pack,
+        userId,
+        totalAssets,
+        succeededPaths: [
+          ...alreadySucceededPaths,
+          ...queueResult.succeeded.map((a) => a.storagePath),
+        ],
+        failedAssets: [],
+      },
+    };
+  }
+
+  const normalized = normalizePaperPack(data as Record<string, unknown>);
+  if (!normalized) {
+    return { error: 'Saved paper pack metadata could not be normalized.' };
+  }
+
+  return { pack: normalized, warnings: pack.warnings };
 }
 
 /**
  * Admin-only ZIP image-pack uploader.
  * Parses `lockin27-<subject>-<year>.zip`, validates images & optional JSON files,
- * strictly strips any Wiwarana entries for Biology/Chemistry, uploads images in
- * controlled batches to private bucket `paper-packs`, and upserts `paper_packs`.
+ * strictly strips any Wiwarana entries for Biology/Chemistry, uploads images via
+ * a throttled concurrency-2 queue with 3 exponential-backoff retries, and upserts
+ * `public.paper_packs` only after all images succeed.
  */
 export async function uploadAdminPaperPackZip(params: {
   file: File;
   userId: string;
   expectedSubject?: SubjectId;
   onProgress?: (progress: AdminUploadProgress) => void;
-}): Promise<{ pack: PaperPack; warnings: string[] } | { error: string }> {
+}): Promise<AdminPaperPackUploadResult> {
   const client = getSupabaseClient();
   if (!client) {
     return { error: 'Supabase is not configured.' };
@@ -1097,76 +1252,34 @@ export async function uploadAdminPaperPackZip(params: {
     ? [...pack.questionAssets, ...pack.wiwaranaAssets]
     : [...pack.questionAssets];
 
-  const totalAssets = allAssets.length;
-  let uploadedCount = 0;
-  params.onProgress?.({ stage: 'uploading', completed: 0, total: totalAssets });
+  return executeAdminPaperPackUpload({
+    pack,
+    userId: params.userId,
+    assetsToUpload: allAssets,
+    alreadySucceededPaths: [],
+    totalAssets: allAssets.length,
+    onProgress: params.onProgress,
+  });
+}
 
-  // Upload assets in small parallel batches of 5 to keep browser memory & network clean
-  const BATCH_SIZE = 5;
-  for (let i = 0; i < allAssets.length; i += BATCH_SIZE) {
-    const batch = allAssets.slice(i, i + BATCH_SIZE);
-    const results = await Promise.all(
-      batch.map(async (asset) => {
-        const blob = new Blob([asset.bytes.buffer as ArrayBuffer], { type: asset.mimeType });
-        const { error } = await client.storage
-          .from(PAPER_PACKS_STORAGE_BUCKET)
-          .upload(asset.storagePath, blob, {
-            contentType: asset.mimeType,
-            upsert: true,
-          });
-        return { path: asset.storagePath, error };
-      }),
-    );
-
-    const firstErr = results.find((r) => r.error);
-    if (firstErr?.error) {
-      return {
-        error:
-          firstErr.error.message ||
-          'Admin storage upload denied. Verify your account is in public.app_admins.',
-      };
-    }
-
-    uploadedCount += batch.length;
-    params.onProgress?.({ stage: 'uploading', completed: uploadedCount, total: totalAssets });
-  }
-
-  params.onProgress?.({ stage: 'saving', completed: totalAssets, total: totalAssets });
-
-  const nowIso = new Date().toISOString();
-  const rowPayload = {
-    id: pack.id,
-    subject: pack.subject,
-    year: pack.year,
-    total_questions: pack.totalQuestions,
-    question_paths: pack.questionPaths,
-    wiwarana_paths: allowWiwarana ? pack.wiwaranaPaths : {},
-    answers: pack.answers,
-    has_answers: pack.hasAnswers,
-    has_wiwarana: allowWiwarana ? pack.hasWiwarana : false,
-    storage_prefix: pack.storagePrefix,
-    uploaded_by: params.userId,
-    updated_at: nowIso,
-  };
-
-  const { data, error: dbError } = await client
-    .from('paper_packs')
-    .upsert(rowPayload, { onConflict: 'id' })
-    .select('*')
-    .single();
-
-  if (dbError || !data) {
-    return {
-      error: dbError?.message || 'Failed saving paper pack metadata. Admin permissions required.',
-    };
-  }
-
-  const normalized = normalizePaperPack(data as Record<string, unknown>);
-  if (!normalized) {
-    return { error: 'Saved paper pack metadata could not be normalized.' };
-  }
-
-  return { pack: normalized, warnings: pack.warnings };
+/**
+ * Resumes an incomplete Admin ZIP Pack upload by retrying ONLY the failed files
+ * (never re-uploading already-succeeded images) and upserting `public.paper_packs`
+ * once all required images succeed.
+ */
+export async function retryAdminPaperPackUpload(params: {
+  pendingUpload: PendingAdminPaperPackUpload;
+  onProgress?: (progress: AdminUploadProgress) => void;
+}): Promise<AdminPaperPackUploadResult> {
+  const { pendingUpload, onProgress } = params;
+  return executeAdminPaperPackUpload({
+    pack: pendingUpload.pack,
+    userId: pendingUpload.userId,
+    assetsToUpload: pendingUpload.failedAssets,
+    alreadySucceededPaths: pendingUpload.succeededPaths,
+    totalAssets: pendingUpload.totalAssets,
+    onProgress,
+  });
 }
 
 /**

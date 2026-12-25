@@ -71,7 +71,7 @@ test('hydrateStoreState migrates legacy data and legacy unit statuses safely', (
   assert.deepEqual(hydrated.resources, []);
   assert.deepEqual(hydrated.paper_attempts, []);
   assert.equal(hydrated.app_settings.topicMedium, 'si');
-  assert.equal(hydrated.app_settings.cursorShip, false);
+  assert.equal(hydrated.app_settings.cursorShip, true);
   assert.equal(hydrated.app_settings.mcqInvertImages, true);
   assert.deepEqual(hydrated.app_settings.homeCardOrder, [...DEFAULT_HOME_CARD_ORDER]);
 
@@ -120,15 +120,16 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
   assert.equal(clean.examDate, '2027-08-03');
   assert.equal(clean.ambientPreset, 'off');
   assert.equal(clean.ambientVolume, 1);
-  assert.equal(clean.cursorShip, false);
+  assert.equal(clean.cursorShip, true);
   assert.equal(clean.mcqInvertImages, false);
   assert.equal('sweepTint' in clean, false);
   assert.equal('bgMode' in clean, false);
   assert.deepEqual(clean.homeCardOrder, ['analytics', 'todos']);
 
-  // Any previously saved custom examDate must be overridden to August 3, 2027
-  const overridden = sanitizeAppSettings({ examDate: '2027-11-20' });
+  // Any previously saved custom examDate or cursorShip=false must be overridden
+  const overridden = sanitizeAppSettings({ examDate: '2027-11-20', cursorShip: false });
   assert.equal(overridden.examDate, '2027-08-03');
+  assert.equal(overridden.cursorShip, true);
 });
 
 test('parseAndValidateBackupJson safely hydrates v1 backup payloads and v4 paper_attempts', () => {
@@ -168,7 +169,7 @@ test('parseAndValidateBackupJson safely hydrates v1 backup payloads and v4 paper
     assert.deepEqual(parsed.state.resources, []);
     assert.deepEqual(parsed.state.paper_attempts, []);
     assert.deepEqual(parsed.state.pinned_playlists, []);
-    assert.equal(parsed.state.app_settings.cursorShip, false);
+    assert.equal(parsed.state.app_settings.cursorShip, true);
     assert.equal(parsed.state.app_settings.mcqInvertImages, true);
     assert.equal(parsed.state.app_settings.audioSource, 'ambient');
     assert.equal(parsed.state.app_settings.spotifyAutoSync, false);

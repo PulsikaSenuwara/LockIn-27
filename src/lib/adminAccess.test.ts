@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ADMIN_MODE_STORAGE_KEY,
   canRevokeAdmin,
+  isAdminToolsActive,
   mapAdminRpcError,
   normalizeAdminEntries,
+  readAdminModePreference,
   shouldShowAdminAccessSection,
   validateGrantAdminEmail,
+  writeAdminModePreference,
 } from './adminAccess';
 
 test('shouldShowAdminAccessSection strictly hides Admin Access from non-admins and signed-out users', () => {
@@ -40,6 +44,80 @@ test('shouldShowAdminAccessSection strictly hides Admin Access from non-admins a
       isAdmin: true,
     }),
     false,
+  );
+});
+
+test('readAdminModePreference defaults to OFF and persists cleanly via writeAdminModePreference', () => {
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => (mem.has(k) ? mem.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  assert.equal(readAdminModePreference(mockStorage), false);
+  assert.equal(readAdminModePreference(null), false);
+
+  writeAdminModePreference(true, mockStorage);
+  assert.equal(mem.get(ADMIN_MODE_STORAGE_KEY), 'true');
+  assert.equal(readAdminModePreference(mockStorage), true);
+
+  writeAdminModePreference(false, mockStorage);
+  assert.equal(mem.get(ADMIN_MODE_STORAGE_KEY), 'false');
+  assert.equal(readAdminModePreference(mockStorage), false);
+
+  mem.set(ADMIN_MODE_STORAGE_KEY, 'unexpected');
+  assert.equal(readAdminModePreference(mockStorage), false);
+
+  const throwingStorage = {
+    getItem: () => {
+      throw new Error('blocked');
+    },
+    setItem: () => {
+      throw new Error('blocked');
+    },
+  };
+  assert.equal(readAdminModePreference(throwingStorage), false);
+  assert.doesNotThrow(() => writeAdminModePreference(true, throwingStorage));
+});
+
+test('isAdminToolsActive requires both verified admin status and Admin Mode ON', () => {
+  assert.equal(
+    isAdminToolsActive({
+      supabaseConfigured: true,
+      isAuthenticated: true,
+      isAdmin: true,
+      adminModeEnabled: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isAdminToolsActive({
+      supabaseConfigured: true,
+      isAuthenticated: true,
+      isAdmin: false,
+      adminModeEnabled: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isAdminToolsActive({
+      supabaseConfigured: true,
+      isAuthenticated: false,
+      isAdmin: true,
+      adminModeEnabled: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isAdminToolsActive({
+      supabaseConfigured: true,
+      isAuthenticated: true,
+      isAdmin: true,
+      adminModeEnabled: true,
+    }),
+    true,
   );
 });
 

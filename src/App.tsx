@@ -18,6 +18,11 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useSpotifyAuth } from './hooks/useSpotify';
 import { useSupabaseAuth } from './hooks/useSupabaseAuth';
 import {
+  isAdminToolsActive,
+  readAdminModePreference,
+  writeAdminModePreference,
+} from './lib/adminAccess';
+import {
   shouldPromptFirstLoginMedium,
   shouldShowAuthGate,
 } from './lib/authValidation';
@@ -85,6 +90,7 @@ export default function App() {
   const [route, setRoute] = useState<RouteState>({ view: 'home' });
   const [splashDone, setSplashDone] = useState<boolean>(() => isAutostart());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [adminMode, setAdminMode] = useState<boolean>(() => readAdminModePreference());
   const [sessionLogOpen, setSessionLogOpen] = useState(false);
   const [sessionLogInitialSubject, setSessionLogInitialSubject] =
     useState<SessionFilterSubject>('all');
@@ -669,9 +675,9 @@ export default function App() {
           sweeping={isSweeping || overlayOpen || sessionLogOpen}
         />
 
-        {/* Optional desktop-only monochrome wireframe cursor spaceship (auto-hidden in Study Mode & Fullscreen MCQ Mode) */}
+        {/* Permanent desktop-only monochrome wireframe cursor spaceship (auto-hidden on touch, Study Mode & Fullscreen MCQ Mode) */}
         <CursorSpaceship
-          enabled={store.app_settings.cursorShip}
+          enabled={true}
           routeView={route.view}
           sweeping={isSweeping || overlayOpen || sessionLogOpen}
         />
@@ -757,7 +763,12 @@ export default function App() {
                 paperPacks={paperPacks}
                 paperPacksLoading={paperPacksLoading}
                 paperAttempts={store.paper_attempts}
-                isAdmin={supabaseAuth.isAdmin}
+                isAdmin={isAdminToolsActive({
+                  supabaseConfigured: supabaseAuth.configured,
+                  isAuthenticated: Boolean(supabaseAuth.user),
+                  isAdmin: supabaseAuth.isAdmin,
+                  adminModeEnabled: adminMode,
+                })}
                 userId={supabaseAuth.user?.id ?? null}
                 supabaseConfigured={supabaseAuth.configured}
                 isAuthenticated={Boolean(supabaseAuth.user)}
@@ -815,7 +826,12 @@ export default function App() {
                 packs={paperPacks}
                 loading={paperPacksLoading}
                 attempts={store.paper_attempts}
-                isAdmin={supabaseAuth.isAdmin}
+                isAdmin={isAdminToolsActive({
+                  supabaseConfigured: supabaseAuth.configured,
+                  isAuthenticated: Boolean(supabaseAuth.user),
+                  isAdmin: supabaseAuth.isAdmin,
+                  adminModeEnabled: adminMode,
+                })}
                 userId={supabaseAuth.user?.id ?? null}
                 supabaseConfigured={supabaseAuth.configured}
                 isAuthenticated={Boolean(supabaseAuth.user)}
@@ -938,6 +954,11 @@ export default function App() {
           pinnedPlaylists={store.pinned_playlists}
           spotify={spotify}
           supabaseAuth={supabaseAuth}
+          adminMode={adminMode}
+          onToggleAdminMode={(enabled) => {
+            setAdminMode(enabled);
+            writeAdminModePreference(enabled);
+          }}
           onOpenAuthModal={() => setAuthScreenManualOpen(true)}
           onClose={() => {
             setSettingsOpen(false);

@@ -54,7 +54,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   audioSource: 'ambient',
   spotifyAutoSync: false,
   spotifyMonochromeArt: true,
-  cursorShip: false,
+  cursorShip: true,
   mcqInvertImages: true,
   homeCards: {
     countdown: true,
@@ -168,8 +168,8 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
   const ambientVolume = Number.isFinite(rawVolume)
     ? Math.min(1, Math.max(0, rawVolume))
     : DEFAULT_APP_SETTINGS.ambientVolume;
-  const cursorShip =
-    typeof rec.cursorShip === 'boolean' ? rec.cursorShip : DEFAULT_APP_SETTINGS.cursorShip;
+  // Spaceship cursor is permanently enabled on pointer devices (ignore legacy saved false).
+  const cursorShip = true;
   const mcqInvertImages =
     typeof rec.mcqInvertImages === 'boolean'
       ? rec.mcqInvertImages

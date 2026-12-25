@@ -17,12 +17,67 @@ export interface AdminAccessVisibilityInput {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export const ADMIN_MODE_STORAGE_KEY = 'lockin27_admin_mode';
+
 /**
- * Admin Access section in Settings is strictly visible ONLY when Supabase is configured,
- * the user is signed in, and the user is verified in `public.app_admins`.
+ * Admin-only area in Settings (the Admin Mode toggle itself) is strictly visible
+ * ONLY when Supabase is configured, the user is signed in, and the user is verified
+ * in `public.app_admins`.
  */
 export function shouldShowAdminAccessSection(input: AdminAccessVisibilityInput): boolean {
   return Boolean(input.supabaseConfigured && input.isAuthenticated && input.isAdmin);
+}
+
+/**
+ * Effective UI gate for all admin tools across the app (Admin Pack Upload, paper pack
+ * replace/delete controls, and the Admin Access user list). Requires both verified
+ * `public.app_admins` status AND the local Admin Mode UI toggle to be ON.
+ */
+export function isAdminToolsActive(
+  input: AdminAccessVisibilityInput & { adminModeEnabled: boolean },
+): boolean {
+  return shouldShowAdminAccessSection(input) && Boolean(input.adminModeEnabled);
+}
+
+/**
+ * Reads the persisted Admin Mode UI toggle from localStorage (defaults strictly to OFF).
+ */
+export function readAdminModePreference(
+  storage?: Pick<Storage, 'getItem'> | null,
+): boolean {
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined'
+          ? window.localStorage
+          : null;
+    if (!store) return false;
+    return store.getItem(ADMIN_MODE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Persists the Admin Mode UI toggle state in localStorage.
+ */
+export function writeAdminModePreference(
+  enabled: boolean,
+  storage?: Pick<Storage, 'setItem'> | null,
+): void {
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined'
+          ? window.localStorage
+          : null;
+    if (!store) return;
+    store.setItem(ADMIN_MODE_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
 }
 
 /**

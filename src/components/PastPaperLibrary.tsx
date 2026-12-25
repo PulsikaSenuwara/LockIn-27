@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -15,8 +15,12 @@ import {
 } from '../lib/paperPacks';
 import {
   deleteAdminPaperPack,
+  retryAdminPaperPackUpload,
   uploadAdminPaperPackZip,
+  type AdminPaperPackUploadResult,
+  type AdminUploadFailedAsset,
   type AdminUploadProgress,
+  type PendingAdminPaperPackUpload,
 } from '../lib/supabase';
 import { formatMinutesHuman } from '../lib/time';
 import type { PaperAttempt, PaperPack, SubjectId } from '../types/lockin';
@@ -62,8 +66,17 @@ export function PastPaperLibrary({
   const [uploadProgress, setUploadProgress] = useState<AdminUploadProgress | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [failedFiles, setFailedFiles] = useState<AdminUploadFailedAsset[]>([]);
+  const [pendingUpload, setPendingUpload] = useState<PendingAdminPaperPackUpload | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUploadError(null);
+    setUploadNotice(null);
+    setFailedFiles([]);
+    setPendingUpload(null);
+  }, [subject]);
 
   const subjectPacks = useMemo(
     () =>
@@ -78,6 +91,26 @@ export function PastPaperLibrary({
     [attempts, subject],
   );
 
+  const finalizeUploadResult = (res: AdminPaperPackUploadResult) => {
+    setUploading(false);
+    setUploadProgress(null);
+
+    if ('error' in res) {
+      setUploadError(res.error);
+      setFailedFiles(res.failedFiles ?? []);
+      setPendingUpload(res.pendingUpload ?? null);
+      return;
+    }
+
+    setFailedFiles([]);
+    setPendingUpload(null);
+    const warningSuffix = res.warnings.length > 0 ? ` (${res.warnings[0]})` : '';
+    setUploadNotice(
+      `Published ${meta.name} ${res.pack.year} · ${res.pack.totalQuestions} questions${warningSuffix}`,
+    );
+    onPacksChanged();
+  };
+
   const handleAdminFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -86,6 +119,8 @@ export function PastPaperLibrary({
     setUploading(true);
     setUploadError(null);
     setUploadNotice(null);
+    setFailedFiles([]);
+    setPendingUpload(null);
     setUploadProgress({ stage: 'validating', completed: 0, total: 1 });
 
     const res = await uploadAdminPaperPackZip({
@@ -95,19 +130,27 @@ export function PastPaperLibrary({
       onProgress: setUploadProgress,
     });
 
-    setUploading(false);
-    setUploadProgress(null);
+    finalizeUploadResult(res);
+  };
 
-    if ('error' in res) {
-      setUploadError(res.error);
-      return;
-    }
+  const handleRetryFailedFiles = async () => {
+    if (!pendingUpload || !isAdmin || !userId || uploading) return;
 
-    const warningSuffix = res.warnings.length > 0 ? ` (${res.warnings[0]})` : '';
-    setUploadNotice(
-      `Published ${meta.name} ${res.pack.year} · ${res.pack.totalQuestions} questions${warningSuffix}`,
-    );
-    onPacksChanged();
+    setUploading(true);
+    setUploadError(null);
+    setUploadNotice(null);
+    setUploadProgress({
+      stage: pendingUpload.failedAssets.length > 0 ? 'uploading' : 'saving',
+      completed: pendingUpload.succeededPaths.length,
+      total: pendingUpload.totalAssets,
+    });
+
+    const res = await retryAdminPaperPackUpload({
+      pendingUpload,
+      onProgress: setUploadProgress,
+    });
+
+    finalizeUploadResult(res);
   };
 
   const handleAdminDelete = async (pack: PaperPack) => {
@@ -129,7 +172,7 @@ export function PastPaperLibrary({
     if (!uploadProgress) return '';
     if (uploadProgress.stage === 'validating') return 'Validating ZIP archive...';
     if (uploadProgress.stage === 'saving') return 'Saving pack metadata...';
-    return `Uploading images (${uploadProgress.completed}/${uploadProgress.total})...`;
+    return `Uploading ${uploadProgress.completed} / ${uploadProgress.total}...`;
   }, [uploadProgress]);
 
   return (
@@ -190,8 +233,15 @@ export function PastPaperLibrary({
           </div>
 
           {uploading && uploadStatusLabel && (
-            <div className="mt-3 space-y-1.5">
-              <p className="text-xs text-[#E4E4E7] tabular-nums">{uploadStatusLabel}</p>
+            <div className="mt-3 space-y-1.5" data-testid="admin-upload-progress">
+              <div className="flex items-center justify-between gap-2 text-xs text-[#E4E4E7] tabular-nums">
+                <span>{uploadStatusLabel}</span>
+                {uploadProgress && uploadProgress.stage === 'uploading' && uploadProgress.total > 0 && (
+                  <span className="text-[#A1A1AA]">
+                    {Math.round((uploadProgress.completed / uploadProgress.total) * 100)}%
+                  </span>
+                )}
+              </div>
               {uploadProgress && uploadProgress.total > 0 && (
                 <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
                   <div
@@ -206,9 +256,39 @@ export function PastPaperLibrary({
           )}
 
           {uploadError && (
-            <p role="alert" className="mt-3 text-xs text-white/90">
-              {uploadError}
-            </p>
+            <div className="mt-3 space-y-2.5" role="alert" data-testid="admin-upload-error">
+              <p className="text-xs text-white/90">{uploadError}</p>
+
+              {failedFiles.length > 0 && (
+                <ul
+                  data-testid="admin-upload-failed-list"
+                  className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-white/10 bg-white/[0.02] p-2.5 text-[11px]"
+                >
+                  {failedFiles.map((f) => (
+                    <li key={f.storagePath} className="min-w-0 break-all text-[#D4D4D8]">
+                      <span className="font-mono text-white">{f.storagePath}</span>
+                      <span className="text-[#71717A]"> — {f.error}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {pendingUpload && !uploading && (
+                <button
+                  type="button"
+                  data-testid="retry-failed-uploads-btn"
+                  onClick={() => void handleRetryFailedFiles()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>
+                    {pendingUpload.failedAssets.length > 0
+                      ? `Retry failed files (${pendingUpload.failedAssets.length})`
+                      : 'Retry saving pack'}
+                  </span>
+                </button>
+              )}
+            </div>
           )}
           {uploadNotice && (
             <p role="status" className="mt-3 text-xs text-[#D4D4D8]">

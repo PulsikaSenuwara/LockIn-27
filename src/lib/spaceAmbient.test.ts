@@ -14,9 +14,9 @@ import {
 } from './spaceAmbient';
 import { DEFAULT_APP_SETTINGS } from './storage';
 
-test('app_settings locks background to galaxy (no bgMode option) and defaults cursorShip to false', () => {
+test('app_settings locks background to galaxy (no bgMode option) and enables cursorShip permanently', () => {
   assert.equal('bgMode' in DEFAULT_APP_SETTINGS, false);
-  assert.equal(DEFAULT_APP_SETTINGS.cursorShip, false);
+  assert.equal(DEFAULT_APP_SETTINGS.cursorShip, true);
 });
 
 test('galaxy generator produces ~140 strictly monochrome stars and 2 faint charcoal dust clouds', () => {
