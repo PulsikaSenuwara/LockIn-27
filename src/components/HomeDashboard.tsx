@@ -6,6 +6,10 @@ import { ConsistencyHeatmapCard } from './ConsistencyHeatmapCard';
 import { TodoListCard } from './TodoListCard';
 import { SUBJECT_LIST } from '../data/syllabus';
 import {
+  getColomboCurrentYearMonth,
+  type YearMonth,
+} from '../lib/monthlyAnalytics';
+import {
   loadSpotifyBannerDismissed,
   saveSpotifyBannerDismissed,
   shouldShowSpotifyConnectBanner,
@@ -63,6 +67,9 @@ export function HomeDashboard({
   const [spotifyBannerDismissed, setSpotifyBannerDismissed] = useState<boolean>(() =>
     loadSpotifyBannerDismissed(),
   );
+  const [analyticsMonth, setAnalyticsMonth] = useState<YearMonth>(() =>
+    getColomboCurrentYearMonth(),
+  );
   const daysLeft = getDaysUntilExam(PERMANENT_EXAM_DATE);
   const colomboStamp = getColomboDisplayStamp();
   const showSpotifyBanner = shouldShowSpotifyConnectBanner(spotifyTier, spotifyBannerDismissed);
@@ -101,7 +108,12 @@ export function HomeDashboard({
               data-testid="home-worked-hours-slot"
               className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
             >
-              <WorkedHoursChart sessions={sessions} onOpenHistory={onOpenSessionLog} />
+              <WorkedHoursChart
+                sessions={sessions}
+                onOpenHistory={onOpenSessionLog}
+                selectedMonth={analyticsMonth}
+                onSelectMonth={setAnalyticsMonth}
+              />
             </div>
           )}
           {showHeatmap && (
@@ -109,7 +121,11 @@ export function HomeDashboard({
               data-testid="home-heatmap-slot"
               className={showBothAnalytics ? 'lg:col-span-5' : 'w-full'}
             >
-              <ConsistencyHeatmapCard sessions={sessions} />
+              <ConsistencyHeatmapCard
+                sessions={sessions}
+                selectedMonth={analyticsMonth}
+                onSelectMonth={setAnalyticsMonth}
+              />
             </div>
           )}
         </section>
