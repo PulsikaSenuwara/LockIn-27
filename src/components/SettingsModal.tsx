@@ -17,11 +17,13 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { AdminAccessSection } from './AdminAccessSection';
 import { InstallAppModal } from './InstallAppModal';
 import { MonochromeTabs } from './MonochromeTabs';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { UseSpotifyAuthResult } from '../hooks/useSpotify';
 import type { UseSupabaseAuthResult } from '../hooks/useSupabaseAuth';
+import { shouldShowAdminAccessSection } from '../lib/adminAccess';
 import { validateDisplayName } from '../lib/authValidation';
 import {
   BACKDROP_VARIANTS,
@@ -853,6 +855,21 @@ export function SettingsModal({
                   </div>
                 )}
               </div>
+
+              {/* 6b. Admin Access Management (Strictly visible to verified public.app_admins only) */}
+              {shouldShowAdminAccessSection({
+                supabaseConfigured: supabaseAuth.configured,
+                isAuthenticated: Boolean(supabaseAuth.user),
+                isAdmin: supabaseAuth.isAdmin,
+              }) &&
+                supabaseAuth.user && (
+                  <AdminAccessSection
+                    open={open}
+                    currentUserId={supabaseAuth.user.id}
+                    isAdmin={supabaseAuth.isAdmin}
+                    supabaseConfigured={supabaseAuth.configured}
+                  />
+                )}
 
               {/* 7. Native Android Home Widget Status (Capacitor Android APK only) */}
               {supabaseAuth.isNativeWidgetHost && (

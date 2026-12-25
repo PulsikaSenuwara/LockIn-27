@@ -30,6 +30,13 @@ import {
 } from './studySessionsLog';
 import { DEFAULT_EXAM_DATE } from './time';
 import { sanitizeSubtopicProgress } from './syllabusProgress';
+import {
+  type AppAdminEntry,
+  canRevokeAdmin,
+  mapAdminRpcError,
+  normalizeAdminEntries,
+  validateGrantAdminEmail,
+} from './adminAccess';
 
 export interface WidgetTokenSummary {
   id: string;
@@ -382,6 +389,77 @@ export async function checkIsAppAdmin(userId: string): Promise<boolean> {
     return Boolean(data?.user_id);
   } catch {
     return false;
+  }
+}
+
+export async function listAppAdmins(
+  currentUserId: string,
+): Promise<{ admins: AppAdminEntry[]; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client || !currentUserId) {
+    return { admins: [], error: 'Admin authentication required.' };
+  }
+  try {
+    const { data, error } = await client.rpc('list_app_admins');
+    if (error) {
+      return { admins: [], error: mapAdminRpcError(error.message) };
+    }
+    return { admins: normalizeAdminEntries(data, currentUserId) };
+  } catch {
+    return { admins: [], error: 'Network error while loading admin list.' };
+  }
+}
+
+export async function grantAdminByEmail(
+  rawEmail: string,
+  currentUserId: string,
+): Promise<{ admin: AppAdminEntry | null } | { error: string }> {
+  const client = getSupabaseClient();
+  if (!client || !currentUserId) {
+    return { error: 'Admin authentication required.' };
+  }
+  const check = validateGrantAdminEmail(rawEmail);
+  if (!check.valid) {
+    return { error: check.error };
+  }
+  try {
+    const { data, error } = await client.rpc('grant_admin_by_email', {
+      target_email: check.email,
+    });
+    if (error) {
+      return { error: mapAdminRpcError(error.message) };
+    }
+    const entries = normalizeAdminEntries(
+      Array.isArray(data) ? data : data ? [data] : [],
+      currentUserId,
+    );
+    return { admin: entries[0] ?? null };
+  } catch {
+    return { error: 'Network error while granting admin access.' };
+  }
+}
+
+export async function revokeAppAdmin(
+  targetUserId: string,
+  currentUserId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const client = getSupabaseClient();
+  if (!client || !currentUserId) {
+    return { ok: false, error: 'Admin authentication required.' };
+  }
+  if (!canRevokeAdmin(currentUserId, targetUserId)) {
+    return { ok: false, error: 'You cannot remove your own admin access.' };
+  }
+  try {
+    const { error } = await client.rpc('revoke_admin', {
+      target_user_id: targetUserId,
+    });
+    if (error) {
+      return { ok: false, error: mapAdminRpcError(error.message) };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Network error while removing admin access.' };
   }
 }
 
