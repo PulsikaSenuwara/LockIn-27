@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
   BookOpen,
@@ -16,6 +17,16 @@ import {
 } from 'lucide-react';
 import { SlideToConfirm } from './SlideToConfirm';
 import { SUBJECT_MAP } from '../data/syllabus';
+import { TRANSITION_PANEL } from '../lib/motion';
+import {
+  clearMcqPaperDraft,
+  hasMcqDraftProgress,
+  loadMcqPaperDraft,
+  MCQ_TIMER_SAVE_INTERVAL_SECONDS,
+  saveMcqPaperDraft,
+  shouldThrottleSaveTimerTick,
+  type McqPaperDraft,
+} from '../lib/mcqDraft';
 import {
   filterReviewQuestionNumbers,
   getPhysicsWiwaranaPath,
@@ -37,6 +48,7 @@ import type {
 
 interface PastPaperMcqModeProps {
   pack: PaperPack;
+  userId?: string | null;
   /** Optional existing attempt to open straight in Post-Submit Review Mode */
   initialReviewAttempt?: PaperAttempt | null;
   invertImages: boolean;
@@ -51,6 +63,7 @@ const OPTIONS: readonly McqOptionNumber[] = [1, 2, 3, 4, 5] as const;
 
 export function PastPaperMcqMode({
   pack,
+  userId = null,
   initialReviewAttempt = null,
   invertImages,
   onToggleInvertImages,
@@ -62,6 +75,15 @@ export function PastPaperMcqMode({
   /** STRICT PHYSICS-ONLY GATE — never true for Biology or Chemistry */
   const allowWiwarana = isWiwaranaAllowedForSubject(pack.subject);
 
+  // Restore any saved mid-paper draft synchronously on mount so we resume right where the user left off
+  const initialDraftRef = useRef<McqPaperDraft | null | undefined>(undefined);
+  if (initialDraftRef.current === undefined) {
+    initialDraftRef.current = initialReviewAttempt
+      ? null
+      : loadMcqPaperDraft(userId, pack.id, pack.totalQuestions);
+  }
+  const resumedDraft = initialDraftRef.current;
+
   const [mode, setMode] = useState<'taking' | 'review'>(
     initialReviewAttempt ? 'review' : 'taking',
   );
@@ -70,17 +92,30 @@ export function PastPaperMcqMode({
   );
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterMode>('all');
 
-  const [currentIndex, setCurrentIndex] = useState(0); // 0-based index into displayedQuestionNumbers
-  const [answers, setAnswers] = useState<Record<string, McqOptionNumber>>({});
-  const [flaggedSet, setFlaggedSet] = useState<Set<number>>(() => new Set());
+  const [currentIndex, setCurrentIndex] = useState<number>(() =>
+    resumedDraft ? resumedDraft.currentIndex : 0,
+  ); // 0-based index into displayedQuestionNumbers
+  const [answers, setAnswers] = useState<Record<string, McqOptionNumber>>(() =>
+    resumedDraft ? { ...resumedDraft.answers } : {},
+  );
+  const [flaggedSet, setFlaggedSet] = useState<Set<number>>(
+    () => new Set(resumedDraft ? resumedDraft.flaggedNumbers : []),
+  );
 
   // Optional 2h countdown timer (plus silent elapsed tracking for study_sessions logging)
   const [timerRunning, setTimerRunning] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const sessionStartedAtRef = useRef<string>(new Date().toISOString());
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(() =>
+    resumedDraft ? resumedDraft.elapsedSeconds : 0,
+  );
+  const sessionStartedAtRef = useRef<string>(
+    resumedDraft ? resumedDraft.startedAt : new Date().toISOString(),
+  );
+  const lastSavedElapsedRef = useRef<number>(resumedDraft ? resumedDraft.elapsedSeconds : 0);
+  const draftClearedRef = useRef<boolean>(false);
 
   // Popovers & Physics-only Wiwarana drawer
   const [jumpGridOpen, setJumpGridOpen] = useState(false);
+  const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
   const [submitSheetOpen, setSubmitSheetOpen] = useState(false);
   const [wiwaranaOpen, setWiwaranaOpen] = useState(false);
 
@@ -92,13 +127,16 @@ export function PastPaperMcqMode({
   const [wiwaranaImgError, setWiwaranaImgError] = useState<string | null>(null);
 
   const stageScrollRef = useRef<HTMLDivElement | null>(null);
-  const wiwaranaScrollRef = useRef<HTMLDivElement | null>(null);
+  const wiwaranaPanelRef = useRef<HTMLElement | null>(null);
 
   // Notify parent when any drawer/popover overlay is open
   useEffect(() => {
-    onOverlayChange?.(jumpGridOpen || submitSheetOpen || (allowWiwarana && wiwaranaOpen));
+    if (!jumpGridOpen) {
+      setConfirmRestartOpen(false);
+    }
+    onOverlayChange?.(jumpGridOpen || submitSheetOpen);
     return () => onOverlayChange?.(false);
-  }, [allowWiwarana, jumpGridOpen, onOverlayChange, submitSheetOpen, wiwaranaOpen]);
+  }, [jumpGridOpen, onOverlayChange, submitSheetOpen]);
 
   // Displayed 1-based question numbers (1..N in taking mode, filtered list in review mode)
   const displayedQuestionNumbers = useMemo(() => {
@@ -173,9 +211,17 @@ export function PastPaperMcqMode({
     if (allowWiwarana) {
       setWiwaranaImgError(null);
       setWiwaranaImgLoading(Boolean(currentWiwaranaPath));
-      wiwaranaScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [allowWiwarana, currentQuestionPath, currentWiwaranaPath]);
+
+  // Smoothly scroll the wide below-question Wiwarana panel into view when toggled ON
+  useEffect(() => {
+    if (!allowWiwarana || !wiwaranaOpen) return;
+    const rafId = window.requestAnimationFrame(() => {
+      wiwaranaPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [allowWiwarana, wiwaranaOpen]);
 
   // Background preload Q+1 image so switching to next question feels instant
   useEffect(() => {
@@ -198,6 +244,88 @@ export function PastPaperMcqMode({
     }, 1000);
     return () => window.clearInterval(id);
   }, [mode, timerRunning]);
+
+  // Keep latest draft snapshot in a ref for throttled timer saves and unmount/pagehide flush
+  const latestDraftSnapshotRef = useRef<{
+    mode: 'taking' | 'review';
+    answers: Record<string, McqOptionNumber>;
+    flaggedSet: Set<number>;
+    currentIndex: number;
+    elapsedSeconds: number;
+  }>({
+    mode,
+    answers,
+    flaggedSet,
+    currentIndex,
+    elapsedSeconds,
+  });
+  latestDraftSnapshotRef.current = {
+    mode,
+    answers,
+    flaggedSet,
+    currentIndex,
+    elapsedSeconds,
+  };
+
+  const persistCurrentDraft = useCallback(() => {
+    const snap = latestDraftSnapshotRef.current;
+    if (snap.mode !== 'taking' || draftClearedRef.current) return;
+    const flaggedNumbers = Array.from(snap.flaggedSet).sort((a, b) => a - b);
+    if (
+      !hasMcqDraftProgress({
+        answers: snap.answers,
+        flaggedNumbers,
+        currentIndex: snap.currentIndex,
+        elapsedSeconds: snap.elapsedSeconds,
+      })
+    ) {
+      return;
+    }
+    saveMcqPaperDraft(userId, {
+      version: 1,
+      paperId: pack.id,
+      answers: snap.answers,
+      flaggedNumbers,
+      currentIndex: snap.currentIndex,
+      elapsedSeconds: snap.elapsedSeconds,
+      startedAt: sessionStartedAtRef.current,
+      updatedAt: new Date().toISOString(),
+    });
+    lastSavedElapsedRef.current = snap.elapsedSeconds;
+  }, [pack.id, userId]);
+
+  // Immediate auto-save on every answer, flag, or question navigation change
+  useEffect(() => {
+    if (mode !== 'taking') return;
+    draftClearedRef.current = false;
+    persistCurrentDraft();
+  }, [answers, currentIndex, flaggedSet, mode, persistCurrentDraft]);
+
+  // Throttled auto-save for the running timer (every 5s)
+  useEffect(() => {
+    if (mode !== 'taking') return;
+    if (
+      shouldThrottleSaveTimerTick(
+        elapsedSeconds,
+        lastSavedElapsedRef.current,
+        MCQ_TIMER_SAVE_INTERVAL_SECONDS,
+      )
+    ) {
+      persistCurrentDraft();
+    }
+  }, [elapsedSeconds, mode, persistCurrentDraft]);
+
+  // Flush draft on pagehide / tab close and on component unmount so latest timer seconds are preserved
+  useEffect(() => {
+    const onPageHide = () => {
+      persistCurrentDraft();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      persistCurrentDraft();
+    };
+  }, [persistCurrentDraft]);
 
   const handleSelectOption = useCallback(
     (option: McqOptionNumber) => {
@@ -236,6 +364,10 @@ export function PastPaperMcqMode({
   const handleSubmitConfirmed = useCallback(() => {
     setTimerRunning(false);
     setSubmitSheetOpen(false);
+    // Clear the mid-paper draft automatically once submitted via SlideToConfirm
+    draftClearedRef.current = true;
+    clearMcqPaperDraft(userId, pack.id);
+
     // Use timer elapsedSeconds if timer was used, else real wall-clock delta since entering paper
     const wallSeconds = Math.max(
       1,
@@ -255,10 +387,13 @@ export function PastPaperMcqMode({
     setReviewFilter('all');
     setCurrentIndex(0);
     setMode('review');
-  }, [answers, elapsedSeconds, flaggedSet, onCompleteAttempt, pack]);
+  }, [answers, elapsedSeconds, flaggedSet, onCompleteAttempt, pack, userId]);
 
-  const handleRetake = useCallback(() => {
+  const handleRestartFresh = useCallback(() => {
+    draftClearedRef.current = true;
+    clearMcqPaperDraft(userId, pack.id);
     sessionStartedAtRef.current = new Date().toISOString();
+    lastSavedElapsedRef.current = 0;
     setAnswers({});
     setFlaggedSet(new Set());
     setElapsedSeconds(0);
@@ -267,10 +402,13 @@ export function PastPaperMcqMode({
     setReviewFilter('all');
     setCurrentIndex(0);
     setWiwaranaOpen(false);
+    setConfirmRestartOpen(false);
     setJumpGridOpen(false);
     setSubmitSheetOpen(false);
     setMode('taking');
-  }, []);
+  }, [pack.id, userId]);
+
+  const handleRetake = handleRestartFresh;
 
   // Keyboard shortcuts: 1-5, ArrowLeft/ArrowRight, F, Esc, and W ONLY when subject === 'physics'
   useEffect(() => {
@@ -375,27 +513,30 @@ export function PastPaperMcqMode({
       data-testid="past-paper-mcq-mode"
       data-subject={pack.subject}
       data-mode={mode}
-      className="fixed inset-0 z-30 flex flex-col bg-[#050507] text-white"
+      className="fixed inset-0 z-30 flex h-[100dvh] w-full flex-col overflow-hidden bg-[#050507] text-white"
     >
-      {/* Top Fullscreen Chrome — ultra-clean obsidian bar */}
-      <header className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#08080B] px-3 py-2.5 sm:px-5">
-        <div className="flex items-center gap-2.5 sm:gap-3.5">
+      {/* Top Fullscreen Chrome — ultra-clean obsidian bar (shrink-0) */}
+      <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.1] bg-[#08080B] px-3 py-2.5 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3.5">
           <button
             type="button"
-            onClick={(e) => onExit(e.currentTarget)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+            onClick={(e) => {
+              persistCurrentDraft();
+              onExit(e.currentTarget);
+            }}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white sm:px-3.5"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Papers</span>
           </button>
 
-          <div className="flex items-baseline gap-2">
-            <h1 className="text-sm font-semibold tracking-tight text-white sm:text-base">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-white sm:text-base">
               {meta.name} {pack.year}
             </h1>
             <span
               data-testid="mcq-question-counter"
-              className="font-mono text-xs font-medium text-[#A1A1AA] tabular-nums"
+              className="shrink-0 font-mono text-xs font-medium text-[#A1A1AA] tabular-nums"
             >
               Q {String(currentQuestionNumber).padStart(2, '0')} /{' '}
               {String(pack.totalQuestions).padStart(2, '0')}
@@ -403,15 +544,20 @@ export function PastPaperMcqMode({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {/* Optional 2h MCQ Timer (active taking mode only, zero timezone text) */}
           {mode === 'taking' && (
             <button
               type="button"
-              onClick={() => setTimerRunning((prev) => !prev)}
+              onClick={() => {
+                setTimerRunning((prev) => {
+                  if (prev) persistCurrentDraft();
+                  return !prev;
+                });
+              }}
               aria-label={timerRunning ? 'Pause 2 hour timer' : 'Start 2 hour timer'}
               title={timerRunning ? 'Pause timer' : 'Start / resume 2h timer'}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 font-mono text-xs tabular-nums transition-colors duration-[180ms] ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-2.5 font-mono text-xs tabular-nums transition-colors duration-[180ms] sm:px-3 ${
                 timerRunning
                   ? 'border-white/35 bg-white/12 text-white'
                   : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
@@ -433,7 +579,7 @@ export function PastPaperMcqMode({
             aria-pressed={invertImages}
             aria-label="Toggle Dark-Mode Invert on paper images"
             title={invertImages ? 'Dark-Mode Invert: On' : 'Dark-Mode Invert: Off'}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors duration-[180ms] ${
+            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-[180ms] sm:px-3 ${
               invertImages
                 ? 'border-white/35 bg-white text-[#0A0A0C]'
                 : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
@@ -449,7 +595,7 @@ export function PastPaperMcqMode({
             onClick={() => setJumpGridOpen((prev) => !prev)}
             aria-expanded={jumpGridOpen}
             aria-label="Open question jump grid"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium tabular-nums transition-colors duration-[180ms] ${
+            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium tabular-nums transition-colors duration-[180ms] sm:px-3 ${
               jumpGridOpen
                 ? 'border-white/40 bg-white/14 text-white'
                 : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
@@ -460,27 +606,6 @@ export function PastPaperMcqMode({
               {mode === 'taking' ? `${answeredCount}/${pack.totalQuestions}` : 'Grid'}
             </span>
           </button>
-
-          {/* STRICT PHYSICS-ONLY WIWARANA BUTTON (Never rendered for Biology or Chemistry) */}
-          {allowWiwarana && (
-            <button
-              type="button"
-              data-testid="physics-wiwarana-button"
-              onClick={() => setWiwaranaOpen((prev) => !prev)}
-              aria-expanded={wiwaranaOpen}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors duration-[180ms] ${
-                wiwaranaOpen
-                  ? 'border-white bg-white text-[#0A0A0C]'
-                  : 'border-white/20 bg-white/[0.06] text-white hover:border-white/40 hover:bg-white/12'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              <span>Wiwarana</span>
-              <kbd className="hidden rounded border border-current/25 px-1 font-mono text-[10px] opacity-70 sm:inline">
-                W
-              </kbd>
-            </button>
-          )}
         </div>
       </header>
 
@@ -488,7 +613,7 @@ export function PastPaperMcqMode({
       {mode === 'review' && reviewAttempt && (
         <div
           data-testid="mcq-review-bar"
-          className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0B0B0F] px-4 py-2.5 sm:px-6"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0B0B0F] px-4 py-2.5 sm:px-6"
         >
           <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
             <span className="font-semibold text-white">
@@ -553,13 +678,14 @@ export function PastPaperMcqMode({
         </div>
       )}
 
-      {/* Main Question Image Stage + Optional Physics Wiwarana Side Panel */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      {/* Middle Scrollable Stage — Question Image + Wide Below-Question Physics Wiwarana */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
           ref={stageScrollRef}
-          className="flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7"
+          data-testid="mcq-scrollable-stage"
+          className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-8 sm:py-6"
         >
-          <div className="mx-auto flex w-full max-w-4xl flex-col items-center">
+          <div className="mx-auto flex w-full max-w-4xl flex-col items-center gap-4">
             {displayedQuestionNumbers.length === 0 ? (
               <div className="my-16 rounded-2xl border border-white/10 bg-white/[0.02] px-6 py-10 text-center">
                 <p className="text-sm font-medium text-white">
@@ -582,6 +708,7 @@ export function PastPaperMcqMode({
               <>
                 {/* Question Image Frame */}
                 <div
+                  data-testid="mcq-question-frame"
                   className={`relative w-full overflow-hidden rounded-[22px] border p-3 sm:p-5 ${
                     invertImages
                       ? 'border-white/12 bg-[#0B0B0E]'
@@ -589,14 +716,14 @@ export function PastPaperMcqMode({
                   }`}
                 >
                   {questionImgLoading && !questionImgError && (
-                    <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-xs text-[#71717A]">
+                    <div className="flex min-h-[240px] flex-col items-center justify-center gap-2 text-xs text-[#71717A]">
                       <div className="h-5 w-5 animate-spin rounded-full border-2 border-white/15 border-t-white/80" />
                       <span>Loading Q{String(currentQuestionNumber).padStart(2, '0')}...</span>
                     </div>
                   )}
 
                   {questionImgError && (
-                    <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 px-4 text-center">
+                    <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-4 text-center">
                       <p className="text-sm font-medium text-white">
                         Unable to load question image
                       </p>
@@ -635,7 +762,7 @@ export function PastPaperMcqMode({
 
                 {/* Review Mode Answer Comparison Strip */}
                 {mode === 'review' && (
-                  <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs">
+                  <div className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs">
                     <div className="flex flex-wrap items-center gap-4 tabular-nums">
                       <span className="text-[#A1A1AA]">
                         Your choice:{' '}
@@ -673,103 +800,101 @@ export function PastPaperMcqMode({
                     )}
                   </div>
                 )}
+
+                {/* STRICT PHYSICS-ONLY WIDE WIWARANA PANEL DIRECTLY BELOW QUESTION (Never mounted for Bio/Chem) */}
+                <AnimatePresence initial={false}>
+                  {allowWiwarana && wiwaranaOpen && (
+                    <motion.section
+                      ref={wiwaranaPanelRef}
+                      key="physics-wiwarana-below-panel"
+                      data-testid="physics-wiwarana-drawer"
+                      aria-label="Physics Wiwarana explanation"
+                      initial={{ opacity: 0, y: 18 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 12 }}
+                      transition={TRANSITION_PANEL}
+                      className="w-full overflow-hidden rounded-[22px] border border-white/16 bg-[#0A0A0E]"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-white/[0.12] px-4 py-3 sm:px-5">
+                        <div className="flex items-center gap-2">
+                          <BookOpen className="h-4 w-4 text-white/80" />
+                          <h2 className="text-xs font-semibold tracking-wide text-white uppercase">
+                            Physics Wiwarana · Q{String(currentQuestionNumber).padStart(2, '0')}
+                          </h2>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setWiwaranaOpen(false)}
+                          aria-label="Close Wiwarana"
+                          className="flex h-8 w-8 items-center justify-center rounded-full border border-white/14 bg-white/[0.04] text-[#A1A1AA] transition-colors duration-150 hover:border-white/30 hover:text-white"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <div className="p-3 sm:p-5">
+                        {!currentWiwaranaPath ? (
+                          <div className="flex min-h-[140px] flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.02] px-5 py-8 text-center">
+                            <p className="text-sm font-medium text-[#D4D4D8]">
+                              No Wiwarana image for this question
+                            </p>
+                          </div>
+                        ) : (
+                          <div
+                            className={`overflow-hidden rounded-2xl border p-2.5 sm:p-4 ${
+                              invertImages
+                                ? 'border-white/12 bg-[#0B0B0E]'
+                                : 'border-white/16 bg-[#F8F8FA]'
+                            }`}
+                          >
+                            {wiwaranaImgLoading && !wiwaranaImgError && (
+                              <div className="flex min-h-[160px] items-center justify-center gap-2 text-xs text-[#71717A]">
+                                <div className="h-4 w-4 animate-spin rounded-full border-2 border-white/15 border-t-white/80" />
+                                <span>Loading Wiwarana...</span>
+                              </div>
+                            )}
+
+                            {wiwaranaImgError && (
+                              <div className="flex min-h-[160px] flex-col items-center justify-center gap-3 text-center">
+                                <p className="text-xs text-[#A1A1AA]">{wiwaranaImgError}</p>
+                                <button
+                                  type="button"
+                                  onClick={() => void retrySignPath(currentWiwaranaPath, true)}
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C]"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  <span>Retry</span>
+                                </button>
+                              </div>
+                            )}
+
+                            {currentWiwaranaUrl && !wiwaranaImgError && (
+                              <img
+                                key={currentWiwaranaUrl}
+                                src={currentWiwaranaUrl}
+                                alt={`Physics ${pack.year} Question ${currentQuestionNumber} Wiwarana`}
+                                decoding="async"
+                                onLoad={() => setWiwaranaImgLoading(false)}
+                                onError={() => {
+                                  setWiwaranaImgLoading(false);
+                                  setWiwaranaImgError('Unable to load Wiwarana image.');
+                                }}
+                                style={imageFilterStyle}
+                                className={`mx-auto block h-auto w-full select-none rounded-lg ${
+                                  wiwaranaImgLoading ? 'hidden' : 'block'
+                                }`}
+                              />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </motion.section>
+                  )}
+                </AnimatePresence>
               </>
             )}
           </div>
         </div>
-
-        {/* STRICT PHYSICS-ONLY WIWARANA SLIDE-OVER DRAWER (Never mounted for Bio/Chem) */}
-        {allowWiwarana && wiwaranaOpen && (
-          <>
-            {/* Mobile backdrop */}
-            <div
-              onClick={() => setWiwaranaOpen(false)}
-              className="fixed inset-0 z-30 bg-black/70 sm:hidden"
-              aria-hidden="true"
-            />
-            <aside
-              data-testid="physics-wiwarana-drawer"
-              aria-label="Physics Wiwarana explanation"
-              className="fixed inset-x-0 bottom-0 z-40 flex h-[76dvh] flex-col rounded-t-[24px] border-t border-white/15 bg-[#0A0A0E] sm:static sm:z-10 sm:h-auto sm:w-[440px] sm:shrink-0 sm:rounded-none sm:border-l sm:border-t-0 lg:w-[500px]"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
-                <div className="flex items-center gap-2">
-                  <BookOpen className="h-4 w-4 text-white/80" />
-                  <h2 className="text-xs font-semibold tracking-wide text-white uppercase">
-                    Physics Wiwarana · Q{String(currentQuestionNumber).padStart(2, '0')}
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setWiwaranaOpen(false)}
-                  aria-label="Close Wiwarana drawer"
-                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/12 text-[#A1A1AA] hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div
-                ref={wiwaranaScrollRef}
-                className="flex-1 overflow-y-auto p-4"
-              >
-                {!currentWiwaranaPath ? (
-                  <div className="flex h-full min-h-[220px] flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.02] px-5 py-8 text-center">
-                    <p className="text-sm font-medium text-[#D4D4D8]">
-                      No Wiwarana image for this question
-                    </p>
-                  </div>
-                ) : (
-                  <div
-                    className={`overflow-hidden rounded-2xl border p-2.5 ${
-                      invertImages
-                        ? 'border-white/12 bg-[#0B0B0E]'
-                        : 'border-white/16 bg-[#F8F8FA]'
-                    }`}
-                  >
-                    {wiwaranaImgLoading && !wiwaranaImgError && (
-                      <div className="flex min-h-[200px] items-center justify-center text-xs text-[#71717A]">
-                        Loading Wiwarana...
-                      </div>
-                    )}
-
-                    {wiwaranaImgError && (
-                      <div className="flex min-h-[200px] flex-col items-center justify-center gap-3 text-center">
-                        <p className="text-xs text-[#A1A1AA]">{wiwaranaImgError}</p>
-                        <button
-                          type="button"
-                          onClick={() => void retrySignPath(currentWiwaranaPath, true)}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C]"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          <span>Retry</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {currentWiwaranaUrl && !wiwaranaImgError && (
-                      <img
-                        key={currentWiwaranaUrl}
-                        src={currentWiwaranaUrl}
-                        alt={`Physics ${pack.year} Question ${currentQuestionNumber} Wiwarana`}
-                        decoding="async"
-                        onLoad={() => setWiwaranaImgLoading(false)}
-                        onError={() => {
-                          setWiwaranaImgLoading(false);
-                          setWiwaranaImgError('Unable to load Wiwarana image.');
-                        }}
-                        style={imageFilterStyle}
-                        className={`mx-auto block h-auto w-full select-none rounded-lg ${
-                          wiwaranaImgLoading ? 'hidden' : 'block'
-                        }`}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-            </aside>
-          </>
-        )}
 
         {/* Compact 1–50 Jump Grid Popover */}
         {jumpGridOpen && (
@@ -846,28 +971,74 @@ export function PastPaperMcqMode({
               })}
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-white/[0.08] pt-2.5 text-[10px] text-[#71717A]">
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded bg-white" />
-                Current
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-2.5 w-2.5 rounded border border-white/28 bg-white/14" />
-                Answered
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                Flagged
-              </span>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.12] pt-2.5 text-[10px] text-[#71717A]">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded bg-white" />
+                  Current
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded border border-white/28 bg-white/14" />
+                  Answered
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                  Flagged
+                </span>
+              </div>
+
+              {mode === 'taking' &&
+                hasMcqDraftProgress({
+                  answers,
+                  flaggedNumbers: Array.from(flaggedSet),
+                  currentIndex,
+                  elapsedSeconds,
+                }) && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {confirmRestartOpen ? (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="mcq-restart-confirm-btn"
+                          onClick={handleRestartFresh}
+                          className="inline-flex h-6 items-center rounded-full bg-white px-2.5 text-[10px] font-semibold text-[#0A0A0C] transition-colors duration-150 hover:bg-[#E4E4E7]"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="mcq-restart-cancel-btn"
+                          onClick={() => setConfirmRestartOpen(false)}
+                          className="inline-flex h-6 items-center rounded-full border border-white/12 px-2 text-[10px] font-medium text-[#A1A1AA] transition-colors duration-150 hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="mcq-restart-draft-btn"
+                        onClick={() => setConfirmRestartOpen(true)}
+                        className="inline-flex h-6 items-center gap-1 rounded-full border border-white/14 bg-white/[0.04] px-2.5 text-[10px] font-medium text-[#D4D4D8] transition-colors duration-150 hover:border-white/30 hover:text-white"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        <span>Restart</span>
+                      </button>
+                    )}
+                  </div>
+                )}
             </div>
           </div>
         )}
       </div>
 
-      {/* Bottom Monochrome Control Dock */}
-      <footer className="relative z-20 border-t border-white/[0.08] bg-[#08080B] px-3 py-3 sm:px-6">
-        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3">
-          {/* Option Pills 1-5 */}
+      {/* Always-Visible Bottom Monochrome Answer & Control Bar (shrink-0) */}
+      <footer
+        data-testid="mcq-bottom-bar"
+        className="relative z-20 shrink-0 border-t border-white/[0.12] bg-[#08080B] px-3 py-2.5 sm:px-6 sm:py-3"
+      >
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 sm:gap-3">
+          {/* Option Pills 1-5 + Flag */}
           <div
             role="radiogroup"
             aria-label={`Select answer for Question ${currentQuestionNumber}`}
@@ -891,14 +1062,14 @@ export function PastPaperMcqMode({
                   aria-checked={selected}
                   disabled={mode === 'review'}
                   onClick={() => handleSelectOption(opt)}
-                  className={`flex h-11 w-11 items-center justify-center rounded-full border font-mono text-sm font-semibold tabular-nums transition-colors duration-150 sm:h-11 sm:w-12 ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-full border font-mono text-sm font-semibold tabular-nums transition-colors duration-150 sm:h-11 sm:w-11 ${
                     isCorrectInReview
                       ? 'border-white bg-white text-[#0A0A0C]'
                       : isWrongSelectedInReview
                         ? 'border-white/45 border-dashed bg-white/15 text-white line-through'
                         : selected
-                          ? 'border-white bg-white text-[#0A0A0C]'
-                          : 'border-white/14 bg-white/[0.04] text-[#D4D4D8] hover:border-white/35 hover:bg-white/[0.09] hover:text-white disabled:hover:border-white/14 disabled:hover:bg-white/[0.04]'
+                          ? 'border-white bg-white text-[#0A0A0C] ring-2 ring-white/30'
+                          : 'border-white/16 bg-white/[0.04] text-[#D4D4D8] hover:border-white/35 hover:bg-white/[0.09] hover:text-white disabled:hover:border-white/16 disabled:hover:bg-white/[0.04]'
                   }`}
                 >
                   {opt}
@@ -913,26 +1084,26 @@ export function PastPaperMcqMode({
                 aria-pressed={isCurrentFlagged}
                 aria-label={isCurrentFlagged ? 'Unflag question' : 'Flag question'}
                 title="Flag question (F)"
-                className={`ml-1 flex h-11 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors duration-150 ${
+                className={`ml-0.5 flex h-10 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors duration-150 sm:ml-1 sm:h-11 sm:px-3.5 ${
                   isCurrentFlagged
                     ? 'border-white/45 bg-white/16 text-white'
-                    : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
+                    : 'border-white/14 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
                 }`}
               >
                 <Flag className={`h-3.5 w-3.5 ${isCurrentFlagged ? 'fill-current' : ''}`} />
-                <span className="hidden sm:inline">{isCurrentFlagged ? 'Flagged' : 'Flag'}</span>
+                <span className="hidden md:inline">{isCurrentFlagged ? 'Flagged' : 'Flag'}</span>
               </button>
             )}
           </div>
 
-          {/* Prev / Next + Finish Paper */}
-          <div className="flex items-center gap-2">
+          {/* Prev / Next + Physics-Only Wiwarana [W] + Finish */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               disabled={currentIndex <= 0}
               onClick={handlePrev}
               aria-label="Previous question"
-              className="inline-flex h-10 items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-[#E4E4E7] transition-colors duration-150 hover:border-white/28 hover:text-white disabled:opacity-35"
+              className="inline-flex h-10 items-center gap-1 rounded-full border border-white/14 bg-white/[0.04] px-2.5 text-xs font-medium text-[#E4E4E7] transition-colors duration-150 hover:border-white/28 hover:text-white disabled:opacity-35 sm:px-3.5"
             >
               <ChevronLeft className="h-4 w-4" />
               <span className="hidden sm:inline">Prev</span>
@@ -943,19 +1114,41 @@ export function PastPaperMcqMode({
               disabled={currentIndex >= displayedQuestionNumbers.length - 1}
               onClick={handleNext}
               aria-label="Next question"
-              className="inline-flex h-10 items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-[#E4E4E7] transition-colors duration-150 hover:border-white/28 hover:text-white disabled:opacity-35"
+              className="inline-flex h-10 items-center gap-1 rounded-full border border-white/14 bg-white/[0.04] px-2.5 text-xs font-medium text-[#E4E4E7] transition-colors duration-150 hover:border-white/28 hover:text-white disabled:opacity-35 sm:px-3.5"
             >
               <span className="hidden sm:inline">Next</span>
               <ChevronRight className="h-4 w-4" />
             </button>
 
+            {/* STRICT PHYSICS-ONLY WIWARANA TOGGLE (Placed in bottom bar only; never rendered for Bio/Chem) */}
+            {allowWiwarana && (
+              <button
+                type="button"
+                data-testid="physics-wiwarana-button"
+                onClick={() => setWiwaranaOpen((prev) => !prev)}
+                aria-expanded={wiwaranaOpen}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors duration-150 sm:px-3.5 ${
+                  wiwaranaOpen
+                    ? 'border-white bg-white text-[#0A0A0C]'
+                    : 'border-white/20 bg-white/[0.06] text-white hover:border-white/40 hover:bg-white/12'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Wiwarana</span>
+                <kbd className="hidden rounded border border-current/25 px-1 font-mono text-[10px] opacity-70 sm:inline">
+                  W
+                </kbd>
+              </button>
+            )}
+
             {mode === 'taking' && (
               <button
                 type="button"
+                data-testid="mcq-finish-button"
                 onClick={() => setSubmitSheetOpen(true)}
-                className="inline-flex h-10 items-center rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-150 hover:bg-[#E4E4E7]"
+                className="inline-flex h-10 items-center rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C] transition-colors duration-150 hover:bg-[#E4E4E7] sm:px-4"
               >
-                Finish Paper
+                <span>Finish</span>
               </button>
             )}
           </div>

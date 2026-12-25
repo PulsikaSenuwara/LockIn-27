@@ -715,9 +715,13 @@ export default function App() {
                       : `mcq-session-${route.pack.id}`
             }
             data-testid="active-view-stage"
-            className={viewReveal ? 'relative z-10 animate-view-reveal' : undefined}
+            className={
+              viewReveal && route.view !== 'mcq-session'
+                ? 'relative z-10 animate-view-reveal'
+                : undefined
+            }
             style={
-              viewReveal
+              viewReveal && route.view !== 'mcq-session'
                 ? { transformOrigin: `${viewReveal.originX}px ${viewReveal.originY}px` }
                 : undefined
             }
@@ -908,6 +912,7 @@ export default function App() {
             {route.view === 'mcq-session' && (
               <PastPaperMcqMode
                 pack={route.pack}
+                userId={supabaseAuth.user?.id ?? null}
                 initialReviewAttempt={route.reviewAttempt}
                 invertImages={store.app_settings.mcqInvertImages}
                 onToggleInvertImages={() =>
