@@ -10,7 +10,6 @@ import {
 } from '../lib/subjectStats';
 import { formatMinutesHuman } from '../lib/time';
 import type {
-  McqAttempt,
   MistakeEntry,
   PastPaperLog,
   StudySession,
@@ -24,7 +23,6 @@ interface SubjectStatsTabProps {
   sessions: readonly StudySession[];
   pastPaperLogs: readonly PastPaperLog[];
   mistakes: readonly MistakeEntry[];
-  attempts: readonly McqAttempt[];
 }
 
 export function SubjectStatsTab({
@@ -33,7 +31,6 @@ export function SubjectStatsTab({
   sessions,
   pastPaperLogs,
   mistakes,
-  attempts,
 }: SubjectStatsTabProps) {
   const [breakdownMode, setBreakdownMode] = useState<'unit' | 'week'>('unit');
   const [hoveredTrendIdx, setHoveredTrendIdx] = useState<number | null>(null);
@@ -61,8 +58,8 @@ export function SubjectStatsTab({
     [pastPaperLogs, subject],
   );
   const errorBreakdown = useMemo(
-    () => buildErrorTypeBreakdown(attempts, mistakes, subject),
-    [attempts, mistakes, subject],
+    () => buildErrorTypeBreakdown(mistakes, subject),
+    [mistakes, subject],
   );
 
   const activeUnitBars = useMemo(

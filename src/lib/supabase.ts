@@ -1,12 +1,11 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   AppSettings,
-  BookPageIndexEntry,
-  BookVaultEntry,
   LockInStoreState,
-  McqAttempt,
-  McqQuestion,
+  McqOptionNumber,
   MistakeEntry,
+  PaperAttempt,
+  PaperPack,
   PastPaperLog,
   PinnedPlaylist,
   ResourceLink,
@@ -15,9 +14,16 @@ import type {
   TodoItem,
   UnitProgressRecord,
 } from '../types/lockin';
+import { normalizeUnitStatus } from '../data/syllabus';
+import {
+  PAPER_PACKS_STORAGE_BUCKET,
+  isSafePaperPackAssetPath,
+  isWiwaranaAllowedForSubject,
+  normalizePaperPack,
+  parsePaperPackZip,
+  sanitizeAnswersMap,
+} from './paperPacks';
 import { hydrateStoreState, sanitizeHomeCardOrder } from './storage';
-
-export const WIWARANA_STORAGE_BUCKET = 'wiwarana-pdfs';
 
 export interface WidgetTokenSummary {
   id: string;
@@ -68,24 +74,6 @@ export function getSupabaseClient(): SupabaseClient | null {
 // ============================================================================
 // Pure Helpers (Unit-Testable)
 // ============================================================================
-
-export function isSafeStoragePath(path: string): boolean {
-  const trimmed = path.trim();
-  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('..') || trimmed.includes('\\')) {
-    return false;
-  }
-  return /^[A-Za-z0-9/_.-]+\.pdf$/i.test(trimmed);
-}
-
-export function buildWiwaranaStoragePath(subject: SubjectId, year: number, title: string): string {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
-  const safeYear = Number.isFinite(year) ? Math.min(2035, Math.max(2000, Math.round(year))) : 2024;
-  return `${subject}/${safeYear}/${slug || 'wiwarana'}.pdf`;
-}
 
 export async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input);
@@ -159,13 +147,10 @@ export function mergeLocalAndRemoteStore(
     study_sessions: mergeById(local.study_sessions, remote.study_sessions ?? []),
     todos: mergeById(local.todos, remote.todos ?? []),
     unit_statuses: mergedUnitStatuses,
-    mcq_questions: mergeById(local.mcq_questions, remote.mcq_questions ?? []),
-    mcq_attempts: mergeById(local.mcq_attempts, remote.mcq_attempts ?? []),
+    paper_attempts: mergeById(local.paper_attempts, remote.paper_attempts ?? []),
     past_paper_logs: mergeById(local.past_paper_logs, remote.past_paper_logs ?? []),
     mistakes: mergeById(local.mistakes, remote.mistakes ?? []),
     resources: mergeById(local.resources, remote.resources ?? []),
-    books_vault: mergeById(local.books_vault, remote.books_vault ?? []),
-    books_page_index: mergeById(local.books_page_index, remote.books_page_index ?? []),
     pinned_playlists: Array.from(mergedPlaylistsMap.values()),
     app_settings: mergedSettings,
   });
@@ -177,6 +162,7 @@ export interface RemoteAppSettingsRow {
   bg_mode?: unknown;
   sweep_tint?: unknown;
   cursor_ship?: unknown;
+  mcq_invert_images?: unknown;
   home_cards?: unknown;
   home_card_order?: unknown;
   pinned_playlists?: unknown;
@@ -194,7 +180,7 @@ export function extractRemoteSpotifyRefreshToken(
 
 /**
  * Pure mapper converting a Supabase `app_settings` row into partial local AppSettings.
- * Preserves remote `topic_medium`, `home_cards`, `home_card_order`, and `spotify_auto_sync` across devices.
+ * Preserves remote `topic_medium`, `home_cards`, `home_card_order`, `mcq_invert_images`, and `spotify_auto_sync` across devices.
  */
 export function extractRemoteAppSettings(
   sRow: RemoteAppSettingsRow | null | undefined,
@@ -244,6 +230,10 @@ export function extractRemoteAppSettings(
         : fallback.examDate,
     cursorShip:
       typeof sRow.cursor_ship === 'boolean' ? sRow.cursor_ship : fallback.cursorShip,
+    mcqInvertImages:
+      typeof sRow.mcq_invert_images === 'boolean'
+        ? sRow.mcq_invert_images
+        : fallback.mcqInvertImages,
     homeCards,
     homeCardOrder,
     spotifyAutoSync:
@@ -273,13 +263,14 @@ export function buildAppSettingsUpsertPayload(
     base.home_cards = settings.homeCards;
     base.home_card_order = sanitizeHomeCardOrder(settings.homeCardOrder);
     base.spotify_auto_sync = settings.spotifyAutoSync;
+    base.mcq_invert_images = settings.mcqInvertImages;
   }
   return base;
 }
 
 /**
  * Immediately upserts `app_settings` (including `topic_medium`, `home_cards`,
- * `home_card_order`, `pinned_playlists`, and `spotify_auto_sync`) for `userId`.
+ * `home_card_order`, `mcq_invert_images`, `pinned_playlists`, and `spotify_auto_sync`) for `userId`.
  * Automatically falls back to core columns if an existing Supabase instance has not
  * yet applied the optional extended column ALTER TABLE migrations.
  */
@@ -306,6 +297,7 @@ export async function upsertAppSettingsToSupabase(
       errText.includes('home_cards') ||
       errText.includes('home_card_order') ||
       errText.includes('spotify_auto_sync') ||
+      errText.includes('mcq_invert_images') ||
       errText.includes('column');
 
     if (isMissingColumn) {
@@ -411,21 +403,15 @@ export async function syncAndMigrateStoreWithSupabase(
       mistakesRes,
       resourcesRes,
       settingsRes,
-      questionsRes,
-      booksRes,
-      pageIndexRes,
     ] = await Promise.all([
       client.from('study_sessions').select('*').eq('user_id', userId),
       client.from('todos').select('*').eq('user_id', userId),
       client.from('unit_statuses').select('*').eq('user_id', userId),
-      client.from('mcq_attempts').select('*').eq('user_id', userId),
+      client.from('paper_attempts').select('*').eq('user_id', userId),
       client.from('past_paper_logs').select('*').eq('user_id', userId),
       client.from('mistakes').select('*').eq('user_id', userId),
       client.from('resources').select('*').eq('user_id', userId),
       client.from('app_settings').select('*').eq('user_id', userId).maybeSingle(),
-      client.from('mcq_questions').select('*'),
-      client.from('books_vault').select('*'),
-      client.from('books_page_index').select('*'),
     ]);
 
     const remoteSessions: StudySession[] = (sessionsRes.data ?? []).map((r) => ({
@@ -453,22 +439,31 @@ export async function syncAndMigrateStoreWithSupabase(
       const uid = String(r.unit_id);
       remoteUnits[uid] = {
         unitId: uid,
-        status: r.status,
+        status: normalizeUnitStatus(r.status),
         notes: r.notes ?? '',
         updatedAt: r.updated_at,
       };
     }
 
-    const remoteAttempts: McqAttempt[] = (attemptsRes.data ?? []).map((r) => ({
+    const remoteAttempts: PaperAttempt[] = (attemptsRes.data ?? []).map((r) => ({
       id: String(r.id),
-      questionId: String(r.question_id),
+      paperId: String(r.paper_id),
       subject: r.subject,
-      unitId: String(r.unit_id ?? ''),
-      selectedOption: Number(r.selected_option) as McqAttempt['selectedOption'],
-      isCorrect: Boolean(r.is_correct),
-      flagged: Boolean(r.flagged),
-      errorTag: r.error_tag ?? null,
-      attemptedAt: r.attempted_at,
+      year: Number(r.year),
+      totalQuestions: Number(r.total_questions) || 50,
+      answers: (sanitizeAnswersMap(r.answers) ?? {}) as Record<string, McqOptionNumber>,
+      flaggedNumbers: Array.isArray(r.flagged_numbers)
+        ? r.flagged_numbers.map(Number).filter(Number.isInteger)
+        : [],
+      wrongNumbers: Array.isArray(r.wrong_numbers)
+        ? r.wrong_numbers.map(Number).filter(Number.isInteger)
+        : [],
+      score: typeof r.score === 'number' ? r.score : null,
+      maxScore: typeof r.max_score === 'number' ? r.max_score : null,
+      accuracyPercent: typeof r.accuracy_percent === 'number' ? r.accuracy_percent : null,
+      graded: Boolean(r.graded),
+      durationSeconds: Number(r.duration_seconds) || 0,
+      completedAt: r.completed_at,
     }));
 
     const remoteLogs: PastPaperLog[] = (logsRes.data ?? []).map((r) => ({
@@ -493,7 +488,6 @@ export async function syncAndMigrateStoreWithSupabase(
       resourceUrl: r.resource_url ?? '',
       errorTag: r.error_tag ?? null,
       reviewed: Boolean(r.reviewed),
-      sourceQuestionId: r.source_question_id ?? undefined,
       createdAt: r.created_at,
     }));
 
@@ -505,52 +499,6 @@ export async function syncAndMigrateStoreWithSupabase(
       url: String(r.url ?? ''),
       createdAt: r.created_at,
     }));
-
-    const remoteQuestions: McqQuestion[] = (questionsRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      subject: r.subject,
-      unitId: String(r.unit_id ?? ''),
-      year: Number(r.year),
-      questionNumber: Number(r.question_number),
-      stem: String(r.stem ?? ''),
-      options: (Array.isArray(r.options) ? r.options : ['', '', '', '', '']) as McqQuestion['options'],
-      correctOption: Number(r.correct_option) as McqQuestion['correctOption'],
-      explanation: r.explanation ?? undefined,
-      wiwarana: r.wiwarana ?? undefined,
-      createdAt: r.created_at,
-    }));
-
-    const remoteBooks: BookVaultEntry[] = (booksRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      subject: r.subject,
-      year: Number(r.year ?? 2024),
-      bookTitle: String(r.title ?? ''),
-      startPageOffset: Number(r.start_page_offset ?? 1),
-      storageBucketPath: r.storage_path ?? undefined,
-      updatedAt: r.created_at ?? new Date().toISOString(),
-    }));
-
-    const remotePageIndex: BookPageIndexEntry[] = [];
-    for (const row of pageIndexRes.data ?? []) {
-      const overrides =
-        row.q_overrides && typeof row.q_overrides === 'object'
-          ? (row.q_overrides as Record<string, { pageNumber?: number; notes?: string } | number>)
-          : {};
-      for (const [qKey, val] of Object.entries(overrides)) {
-        const qNum = Number(qKey);
-        if (!Number.isFinite(qNum)) continue;
-        const pageNumber = typeof val === 'number' ? val : Number(val?.pageNumber ?? 1);
-        const notes = typeof val === 'object' && val ? val.notes : undefined;
-        remotePageIndex.push({
-          id: `bpi-${row.book_id}-q${qNum}`,
-          bookId: String(row.book_id),
-          qNumber: qNum,
-          pageNumber: Math.max(1, pageNumber),
-          notes,
-          updatedAt: row.updated_at ?? new Date().toISOString(),
-        });
-      }
-    }
 
     const sRow = settingsRes.data as RemoteAppSettingsRow | null;
     const hasRemoteSettings = Boolean(sRow);
@@ -565,13 +513,10 @@ export async function syncAndMigrateStoreWithSupabase(
       study_sessions: remoteSessions,
       todos: remoteTodos,
       unit_statuses: remoteUnits,
-      mcq_questions: remoteQuestions,
-      mcq_attempts: remoteAttempts,
+      paper_attempts: remoteAttempts,
       past_paper_logs: remoteLogs,
       mistakes: remoteMistakes,
       resources: remoteResources,
-      books_vault: remoteBooks,
-      books_page_index: remotePageIndex,
       pinned_playlists: remotePlaylists,
       app_settings: remoteSettings
         ? { ...localState.app_settings, ...remoteSettings }
@@ -644,7 +589,7 @@ export async function pushPrivateStoreToSupabase(
           unitRows.map((u) => ({
             user_id: userId,
             unit_id: u.unitId,
-            status: u.status,
+            status: normalizeUnitStatus(u.status),
             notes: u.notes,
             updated_at: u.updatedAt,
           })),
@@ -653,20 +598,25 @@ export async function pushPrivateStoreToSupabase(
       );
     }
 
-    if (state.mcq_attempts.length > 0) {
+    if (state.paper_attempts.length > 0) {
       tasks.push(
-        client.from('mcq_attempts').upsert(
-          state.mcq_attempts.map((a) => ({
+        client.from('paper_attempts').upsert(
+          state.paper_attempts.map((a) => ({
             id: a.id,
             user_id: userId,
-            question_id: a.questionId,
+            paper_id: a.paperId,
             subject: a.subject,
-            unit_id: a.unitId,
-            selected_option: a.selectedOption,
-            is_correct: a.isCorrect,
-            flagged: a.flagged,
-            error_tag: a.errorTag,
-            attempted_at: a.attemptedAt,
+            year: a.year,
+            total_questions: a.totalQuestions,
+            answers: a.answers,
+            flagged_numbers: a.flaggedNumbers,
+            wrong_numbers: a.wrongNumbers,
+            score: a.score,
+            max_score: a.maxScore,
+            accuracy_percent: a.accuracyPercent,
+            graded: a.graded,
+            duration_seconds: a.durationSeconds,
+            completed_at: a.completedAt,
           })),
           { onConflict: 'id' },
         ),
@@ -707,7 +657,6 @@ export async function pushPrivateStoreToSupabase(
             resource_url: m.resourceUrl,
             error_tag: m.errorTag,
             reviewed: Boolean(m.reviewed),
-            source_question_id: m.sourceQuestionId ?? null,
             created_at: m.createdAt,
           })),
           { onConflict: 'id' },
@@ -749,87 +698,273 @@ export async function deleteRemoteRow(table: string, id: string): Promise<void> 
 }
 
 // ============================================================================
-// Private Wiwarana Storage (wiwarana-pdfs) — Signed URLs & Admin Upload
+// Private Image-Pack Past Papers (`paper-packs` Bucket & `paper_packs` Table)
+// - Read: authenticated users via signed URLs
+// - Upload / Replace / Delete: STRICTLY `app_admins` only (enforced by RLS + DB)
+// - Wiwarana assets & metadata: STRICTLY `subject === 'physics'` only
 // ============================================================================
 
-export async function createWiwaranaSignedUrl(
-  storagePath: string,
-): Promise<{ url: string } | { error: string }> {
+export async function fetchPaperPacks(
+  subject?: SubjectId,
+): Promise<{ packs: PaperPack[]; error?: string }> {
   const client = getSupabaseClient();
   if (!client) {
-    return { error: 'Supabase is not configured in this environment.' };
+    return { packs: [] };
   }
-  const cleanPath = storagePath.replace(/^wiwarana\//, '').trim();
-  if (!isSafeStoragePath(cleanPath)) {
-    return { error: 'Invalid Wiwarana PDF storage path.' };
-  }
+
   try {
-    const { data, error } = await client.storage
-      .from(WIWARANA_STORAGE_BUCKET)
-      .createSignedUrl(cleanPath, 3600);
-    if (error || !data?.signedUrl) {
-      return { error: error?.message || 'PDF not uploaded to private Wiwarana vault yet.' };
+    let query = client
+      .from('paper_packs')
+      .select('*')
+      .order('year', { ascending: false });
+
+    if (subject) {
+      query = query.eq('subject', subject);
     }
-    return { url: data.signedUrl };
+
+    const { data, error } = await query;
+    if (error) {
+      return { packs: [], error: error.message };
+    }
+
+    const packs: PaperPack[] = [];
+    for (const row of data ?? []) {
+      const normalized = normalizePaperPack(row as Record<string, unknown>);
+      if (normalized) {
+        packs.push(normalized);
+      }
+    }
+    return { packs };
   } catch {
-    return { error: 'Unable to load signed PDF URL.' };
+    return { packs: [], error: 'Unable to fetch paper packs.' };
   }
 }
 
-export async function uploadAdminWiwaranaPdf(params: {
+export async function createPaperPackSignedUrl(
+  storagePath: string,
+  expiresInSeconds = 3600,
+): Promise<{ url: string } | { error: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { error: 'Cloud storage is not configured in this environment.' };
+  }
+  const clean = storagePath.trim();
+  if (!isSafePaperPackAssetPath(clean)) {
+    return { error: 'Invalid paper pack asset path.' };
+  }
+  try {
+    const { data, error } = await client.storage
+      .from(PAPER_PACKS_STORAGE_BUCKET)
+      .createSignedUrl(clean, expiresInSeconds);
+    if (error || !data?.signedUrl) {
+      return { error: error?.message || 'Unable to sign image URL.' };
+    }
+    return { url: data.signedUrl };
+  } catch {
+    return { error: 'Network error while signing image URL.' };
+  }
+}
+
+export async function createPaperPackSignedUrls(
+  storagePaths: readonly string[],
+  expiresInSeconds = 3600,
+): Promise<Record<string, string>> {
+  const client = getSupabaseClient();
+  if (!client || storagePaths.length === 0) return {};
+
+  const safePaths = Array.from(
+    new Set(storagePaths.map((p) => p.trim()).filter(isSafePaperPackAssetPath)),
+  );
+  if (safePaths.length === 0) return {};
+
+  const out: Record<string, string> = {};
+  try {
+    const { data, error } = await client.storage
+      .from(PAPER_PACKS_STORAGE_BUCKET)
+      .createSignedUrls(safePaths, expiresInSeconds);
+    if (!error && Array.isArray(data)) {
+      for (const entry of data) {
+        if (entry.path && entry.signedUrl) {
+          out[entry.path] = entry.signedUrl;
+        }
+      }
+      return out;
+    }
+  } catch {
+    // Fall back to individual signing if batch signing is unavailable
+  }
+
+  // Fallback for single-path signing when batch endpoint fails partially
+  const fallbackResults = await Promise.allSettled(
+    safePaths.map(async (path) => {
+      const res = await createPaperPackSignedUrl(path, expiresInSeconds);
+      return 'url' in res ? ([path, res.url] as const) : null;
+    }),
+  );
+  for (const r of fallbackResults) {
+    if (r.status === 'fulfilled' && r.value) {
+      out[r.value[0]] = r.value[1];
+    }
+  }
+  return out;
+}
+
+export interface AdminUploadProgress {
+  stage: 'validating' | 'uploading' | 'saving';
+  completed: number;
+  total: number;
+}
+
+/**
+ * Admin-only ZIP image-pack uploader.
+ * Parses `lockin27-<subject>-<year>.zip`, validates images & optional JSON files,
+ * strictly strips any Wiwarana entries for Biology/Chemistry, uploads images in
+ * controlled batches to private bucket `paper-packs`, and upserts `paper_packs`.
+ */
+export async function uploadAdminPaperPackZip(params: {
   file: File;
-  subject: SubjectId;
-  year: number;
-  bookTitle: string;
-  authorNote?: string;
-  startPageOffset: number;
-}): Promise<{ storagePath: string; bookId: string } | { error: string }> {
+  userId: string;
+  expectedSubject?: SubjectId;
+  onProgress?: (progress: AdminUploadProgress) => void;
+}): Promise<{ pack: PaperPack; warnings: string[] } | { error: string }> {
   const client = getSupabaseClient();
   if (!client) {
     return { error: 'Supabase is not configured.' };
   }
-  if (params.file.type !== 'application/pdf' && !params.file.name.toLowerCase().endsWith('.pdf')) {
-    return { error: 'Please select a valid PDF file.' };
-  }
-  if (params.file.size > 50 * 1024 * 1024) {
-    return { error: 'PDF exceeds the 50 MB upload limit.' };
+  if (!params.userId) {
+    return { error: 'Admin authentication required.' };
   }
 
-  const storagePath = buildWiwaranaStoragePath(params.subject, params.year, params.bookTitle);
-  const bookId = `book-${params.subject}-${params.year}`;
+  params.onProgress?.({ stage: 'validating', completed: 0, total: 1 });
 
+  let buffer: ArrayBuffer;
   try {
-    const { error: uploadError } = await client.storage
-      .from(WIWARANA_STORAGE_BUCKET)
-      .upload(storagePath, params.file, {
-        contentType: 'application/pdf',
-        upsert: true,
-      });
+    buffer = await params.file.arrayBuffer();
+  } catch {
+    return { error: 'Unable to read selected ZIP file.' };
+  }
 
-    if (uploadError) {
-      return { error: uploadError.message || 'Admin storage upload denied.' };
-    }
+  const parsed = await parsePaperPackZip({
+    filename: params.file.name,
+    data: buffer,
+    expectedSubject: params.expectedSubject,
+  });
 
-    const { error: dbError } = await client.from('books_vault').upsert(
-      {
-        id: bookId,
-        subject: params.subject,
-        year: params.year,
-        title: params.bookTitle.trim(),
-        author_note: (params.authorNote ?? 'Self-authored original Wiwarana PDF').trim(),
-        storage_path: storagePath,
-        start_page_offset: Math.max(1, params.startPageOffset),
-      },
-      { onConflict: 'id' },
+  if (!parsed.ok) {
+    return { error: parsed.error };
+  }
+
+  const { pack } = parsed;
+  const allowWiwarana = isWiwaranaAllowedForSubject(pack.subject);
+  const allAssets = allowWiwarana
+    ? [...pack.questionAssets, ...pack.wiwaranaAssets]
+    : [...pack.questionAssets];
+
+  const totalAssets = allAssets.length;
+  let uploadedCount = 0;
+  params.onProgress?.({ stage: 'uploading', completed: 0, total: totalAssets });
+
+  // Upload assets in small parallel batches of 5 to keep browser memory & network clean
+  const BATCH_SIZE = 5;
+  for (let i = 0; i < allAssets.length; i += BATCH_SIZE) {
+    const batch = allAssets.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      batch.map(async (asset) => {
+        const blob = new Blob([asset.bytes.buffer as ArrayBuffer], { type: asset.mimeType });
+        const { error } = await client.storage
+          .from(PAPER_PACKS_STORAGE_BUCKET)
+          .upload(asset.storagePath, blob, {
+            contentType: asset.mimeType,
+            upsert: true,
+          });
+        return { path: asset.storagePath, error };
+      }),
     );
 
-    if (dbError) {
-      return { error: dbError.message || 'Uploaded PDF, but failed saving books_vault metadata.' };
+    const firstErr = results.find((r) => r.error);
+    if (firstErr?.error) {
+      return {
+        error:
+          firstErr.error.message ||
+          'Admin storage upload denied. Verify your account is in public.app_admins.',
+      };
     }
 
-    return { storagePath, bookId };
+    uploadedCount += batch.length;
+    params.onProgress?.({ stage: 'uploading', completed: uploadedCount, total: totalAssets });
+  }
+
+  params.onProgress?.({ stage: 'saving', completed: totalAssets, total: totalAssets });
+
+  const nowIso = new Date().toISOString();
+  const rowPayload = {
+    id: pack.id,
+    subject: pack.subject,
+    year: pack.year,
+    total_questions: pack.totalQuestions,
+    question_paths: pack.questionPaths,
+    wiwarana_paths: allowWiwarana ? pack.wiwaranaPaths : {},
+    answers: pack.answers,
+    has_answers: pack.hasAnswers,
+    has_wiwarana: allowWiwarana ? pack.hasWiwarana : false,
+    storage_prefix: pack.storagePrefix,
+    uploaded_by: params.userId,
+    updated_at: nowIso,
+  };
+
+  const { data, error: dbError } = await client
+    .from('paper_packs')
+    .upsert(rowPayload, { onConflict: 'id' })
+    .select('*')
+    .single();
+
+  if (dbError || !data) {
+    return {
+      error: dbError?.message || 'Failed saving paper pack metadata. Admin permissions required.',
+    };
+  }
+
+  const normalized = normalizePaperPack(data as Record<string, unknown>);
+  if (!normalized) {
+    return { error: 'Saved paper pack metadata could not be normalized.' };
+  }
+
+  return { pack: normalized, warnings: pack.warnings };
+}
+
+/**
+ * Admin-only deletion of a paper pack (removes Storage images + `paper_packs` metadata row).
+ */
+export async function deleteAdminPaperPack(
+  pack: PaperPack,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { ok: false, error: 'Supabase is not configured.' };
+  }
+
+  const pathsToRemove = [
+    ...pack.questionPaths,
+    ...(isWiwaranaAllowedForSubject(pack.subject) ? Object.values(pack.wiwaranaPaths) : []),
+  ].filter(isSafePaperPackAssetPath);
+
+  try {
+    if (pathsToRemove.length > 0) {
+      const { error: storageError } = await client.storage
+        .from(PAPER_PACKS_STORAGE_BUCKET)
+        .remove(pathsToRemove);
+      if (storageError) {
+        return { ok: false, error: storageError.message || 'Storage delete denied.' };
+      }
+    }
+
+    const { error: dbError } = await client.from('paper_packs').delete().eq('id', pack.id);
+    if (dbError) {
+      return { ok: false, error: dbError.message || 'Database delete denied.' };
+    }
+    return { ok: true };
   } catch {
-    return { error: 'Network error while uploading Wiwarana PDF.' };
+    return { ok: false, error: 'Network error while deleting paper pack.' };
   }
 }
 

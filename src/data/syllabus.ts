@@ -17,10 +17,21 @@ export const SUBJECT_MAP: Record<SubjectId, { id: SubjectId; name: string; short
   physics: SUBJECT_LIST[2],
 };
 
-export const UNIT_STATUS_ORDER: readonly UnitStatus[] = ['Weak', 'Revising', 'Rusty', 'Solid'] as const;
+export const UNIT_STATUS_ORDER: readonly UnitStatus[] = [
+  'Not Started',
+  'Revising',
+  'Covered',
+] as const;
+
+export function normalizeUnitStatus(raw: unknown): UnitStatus {
+  if (raw === 'Covered' || raw === 'Solid') return 'Covered';
+  if (raw === 'Revising') return 'Revising';
+  return 'Not Started';
+}
 
 export function cycleUnitStatus(current: UnitStatus): UnitStatus {
-  const idx = UNIT_STATUS_ORDER.indexOf(current);
+  const normalized = normalizeUnitStatus(current);
+  const idx = UNIT_STATUS_ORDER.indexOf(normalized);
   return UNIT_STATUS_ORDER[(idx + 1) % UNIT_STATUS_ORDER.length];
 }
 
@@ -40,7 +51,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 1,
     title_si: 'ජීව විද්‍යාව හැඳින්වීම',
     title_en: 'Introduction to Biology',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-02',
@@ -48,7 +59,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 2,
     title_si: 'ජීවයේ රසායනික හා සෛලීය පදනම',
     title_en: 'Chemical and Cellular Basis of Life',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-03',
@@ -56,7 +67,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 3,
     title_si: 'පරිණාමය සහ ජීවීන්ගේ විවිධත්වය',
     title_en: 'Evolution and Diversity of Organisms',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-04',
@@ -64,7 +75,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 4,
     title_si: 'ශාක ආකාරය හා ක්‍රියාකාරිත්වය',
     title_en: 'Plant Form and Function',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-05',
@@ -72,7 +83,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 5,
     title_si: 'සත්ත්ව ආකාරය හා ක්‍රියාකාරිත්වය (කොටස් I හා II)',
     title_en: 'Animal Form and Function (Parts I & II)',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-06',
@@ -80,7 +91,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 6,
     title_si: 'ප්‍රවේණිය',
     title_en: 'Genetics',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-07',
@@ -88,7 +99,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 7,
     title_si: 'අණුක ජීව විද්‍යාව හා ප්‍රතිසංයෝජිත DNA තාක්ෂණය',
     title_en: 'Molecular Biology and Recombinant DNA Technology',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-08',
@@ -96,7 +107,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 8,
     title_si: 'පාරිසරික ජීව විද්‍යාව',
     title_en: 'Environmental Biology',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-09',
@@ -104,7 +115,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 9,
     title_si: 'ක්ෂුද්‍ර ජීව විද්‍යාව',
     title_en: 'Microbiology',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'bio-10',
@@ -112,7 +123,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 10,
     title_si: 'ව්‍යවහාරික ජීව විද්‍යාව',
     title_en: 'Applied Biology',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
 
   // Chemistry (14)
@@ -122,7 +133,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 1,
     title_si: 'පරමාණුක ව්‍යුහය',
     title_en: 'Atomic Structure',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-02',
@@ -130,7 +141,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 2,
     title_si: 'ව්‍යුහය සහ බන්ධන',
     title_en: 'Structure and Bonding',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-03',
@@ -138,7 +149,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 3,
     title_si: 'රසායනික ගණනය',
     title_en: 'Chemical Calculations',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-04',
@@ -146,7 +157,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 4,
     title_si: 'පදාර්ථයේ වායු අවස්ථාව',
     title_en: 'Gaseous State of Matter',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-05',
@@ -154,7 +165,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 5,
     title_si: 'ශක්ති විද්‍යාව',
     title_en: 'Energetics',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-06',
@@ -162,7 +173,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 6,
     title_si: 's, p සහ d ගොනු මූලද්‍රව්‍යවල රසායනය',
     title_en: 'Chemistry of s, p, and d Block Elements',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-07',
@@ -170,7 +181,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 7,
     title_si: 'කාබනික රසායනයේ මූලික සංකල්ප',
     title_en: 'Basic Concepts of Organic Chemistry',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-08',
@@ -178,7 +189,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 8,
     title_si: 'හයිඩ්‍රොකාබන හා හැලජනීකෘත හයිඩ්‍රොකාබන',
     title_en: 'Hydrocarbons and Halohydrocarbons',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-09',
@@ -186,7 +197,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 9,
     title_si: 'ඔක්සිජන් අඩංගු කාබනික සංයෝග',
     title_en: 'Oxygen-Containing Organic Compounds',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-10',
@@ -194,7 +205,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 10,
     title_si: 'නයිට්‍රජන් අඩංගු කාබනික සංයෝග',
     title_en: 'Nitrogen-Containing Organic Compounds',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-11',
@@ -202,7 +213,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 11,
     title_si: 'රසායනික චාලක විද්‍යාව',
     title_en: 'Chemical Kinetics',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-12',
@@ -210,7 +221,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 12,
     title_si: 'සමතුලිතතාව',
     title_en: 'Equilibrium',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-13',
@@ -218,7 +229,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 13,
     title_si: 'විද්‍යුත් රසායනය',
     title_en: 'Electrochemistry',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'chem-14',
@@ -226,7 +237,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 14,
     title_si: 'කර්මාන්ත රසායනය හා පරිසර දූෂණය',
     title_en: 'Industrial Chemistry and Environmental Pollution',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
 
   // Physics (11)
@@ -236,7 +247,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 1,
     title_si: 'මිනුම්',
     title_en: 'Measurement',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-02',
@@ -244,7 +255,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 2,
     title_si: 'යාන්ත්‍ර විද්‍යාව',
     title_en: 'Mechanics',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-03',
@@ -252,7 +263,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 3,
     title_si: 'දෝලන හා තරංග',
     title_en: 'Oscillations and Waves',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-04',
@@ -260,7 +271,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 4,
     title_si: 'තාප භෞතික විද්‍යාව',
     title_en: 'Thermal Physics',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-05',
@@ -268,7 +279,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 5,
     title_si: 'ගුරුත්වාකර්ෂණ ක්ෂේත්‍ර',
     title_en: 'Gravitational Field',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-06',
@@ -276,7 +287,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 6,
     title_si: 'ස්ථිති විද්‍යුත් ක්ෂේත්‍ර',
     title_en: 'Electrostatic Field',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-07',
@@ -284,7 +295,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 7,
     title_si: 'චුම්බක ක්ෂේත්‍ර',
     title_en: 'Magnetic Field',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-08',
@@ -292,7 +303,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 8,
     title_si: 'ධාරා විද්‍යුතය',
     title_en: 'Current Electricity',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-09',
@@ -300,7 +311,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 9,
     title_si: 'ඉලෙක්ට්‍රොනික විද්‍යාව',
     title_en: 'Electronics',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-10',
@@ -308,7 +319,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 10,
     title_si: 'පදාර්ථයේ යාන්ත්‍රික ගුණ',
     title_en: 'Mechanical Properties of Matter',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
   {
     id: 'phys-11',
@@ -316,7 +327,7 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
     order: 11,
     title_si: 'පදාර්ථය හා විකිරණ',
     title_en: 'Matter and Radiation',
-    defaultStatus: 'Revising',
+    defaultStatus: 'Not Started',
   },
 ] as const;
 

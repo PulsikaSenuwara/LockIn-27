@@ -11,7 +11,7 @@ import {
 } from './storage';
 import { buildPaperTrendSeries } from './subjectStats';
 
-test('hydrateStoreState migrates Phase 1 legacy data with missing Phase 2 fields safely', () => {
+test('hydrateStoreState migrates legacy data and legacy unit statuses safely', () => {
   const hydrated = hydrateStoreState({
     study_sessions: [
       {
@@ -25,7 +25,10 @@ test('hydrateStoreState migrates Phase 1 legacy data with missing Phase 2 fields
         dateKey: '2026-12-20',
       },
     ],
-    // Legacy Phase 1 PastPaperLog without dateKey!
+    unit_statuses: {
+      'bio-01': { unitId: 'bio-01', status: 'Solid', notes: 'Done', updatedAt: '2026-12-20T00:00:00.000Z' },
+      'bio-02': { unitId: 'bio-02', status: 'Weak', notes: '', updatedAt: '2026-12-20T00:00:00.000Z' },
+    },
     past_paper_logs: [
       {
         id: 'p1',
@@ -38,7 +41,6 @@ test('hydrateStoreState migrates Phase 1 legacy data with missing Phase 2 fields
         createdAt: '2026-12-19T08:00:00.000Z',
       },
     ],
-    // Legacy Phase 1 MistakeEntry without reviewed boolean!
     mistakes: [
       {
         id: 'm1',
@@ -51,7 +53,6 @@ test('hydrateStoreState migrates Phase 1 legacy data with missing Phase 2 fields
         createdAt: '2026-12-19T09:00:00.000Z',
       },
     ],
-    // Legacy Phase 1 app_settings missing sweepTint, bgMode, cursorShip
     app_settings: {
       topicMedium: 'si',
       hasSelectedMedium: true,
@@ -59,23 +60,21 @@ test('hydrateStoreState migrates Phase 1 legacy data with missing Phase 2 fields
       ambientPreset: 'rain',
       ambientVolume: 0.5,
     },
-    // Missing resources, books_vault, books_page_index, mcq_questions, mcq_attempts
   });
 
+  assert.equal(hydrated.unit_statuses['bio-01'].status, 'Covered');
+  assert.equal(hydrated.unit_statuses['bio-02'].status, 'Not Started');
   assert.equal(hydrated.past_paper_logs.length, 1);
   assert.equal(hydrated.past_paper_logs[0].dateKey, '2026-12-19');
   assert.equal(hydrated.mistakes.length, 1);
   assert.equal(hydrated.mistakes[0].reviewed, false);
   assert.deepEqual(hydrated.resources, []);
-  assert.deepEqual(hydrated.books_vault, []);
-  assert.deepEqual(hydrated.books_page_index, []);
-  assert.deepEqual(hydrated.mcq_questions, []);
-  assert.deepEqual(hydrated.mcq_attempts, []);
+  assert.deepEqual(hydrated.paper_attempts, []);
   assert.equal(hydrated.app_settings.topicMedium, 'si');
   assert.equal(hydrated.app_settings.cursorShip, false);
+  assert.equal(hydrated.app_settings.mcqInvertImages, true);
   assert.deepEqual(hydrated.app_settings.homeCardOrder, [...DEFAULT_HOME_CARD_ORDER]);
 
-  // Also ensure Phase 2 paper trend chart handles migrated logs cleanly
   const trends = buildPaperTrendSeries(hydrated.past_paper_logs, 'physics');
   assert.equal(trends.paper1.length, 1);
   assert.equal(trends.paper1[0].percent, 82);
@@ -86,28 +85,20 @@ test('hydrateStoreState recovers cleanly from null, wrong types, and malformed e
     study_sessions: null,
     todos: { bad: true },
     unit_statuses: ['not', 'a', 'record'],
-    mcq_questions: [null, 42, { subject: 'invalid' }, { subject: 'biology', stem: 'Valid?', options: ['A', 'B'] }],
-    mcq_attempts: 'corrupted',
+    paper_attempts: [null, 'corrupted', { subject: 'invalid' }],
     past_paper_logs: null,
     mistakes: [null, { subject: 'chemistry' }],
     resources: null,
-    books_vault: undefined,
-    books_page_index: 123,
     app_settings: null,
   });
 
   assert.deepEqual(hydrated.study_sessions, []);
   assert.deepEqual(hydrated.todos, []);
   assert.deepEqual(hydrated.unit_statuses, {});
-  assert.equal(hydrated.mcq_questions.length, 1);
-  assert.equal(hydrated.mcq_questions[0].options.length, 5);
-  assert.equal(hydrated.mcq_questions[0].correctOption, 1);
-  assert.deepEqual(hydrated.mcq_attempts, []);
+  assert.deepEqual(hydrated.paper_attempts, []);
   assert.deepEqual(hydrated.past_paper_logs, []);
   assert.deepEqual(hydrated.mistakes, []);
   assert.deepEqual(hydrated.resources, []);
-  assert.deepEqual(hydrated.books_vault, []);
-  assert.deepEqual(hydrated.books_page_index, []);
   assert.deepEqual(hydrated.app_settings, DEFAULT_APP_SETTINGS);
 });
 
@@ -121,6 +112,7 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
     sweepTint: 'neon-pink',
     bgMode: 'matrix',
     cursorShip: 'true',
+    mcqInvertImages: false,
   });
 
   assert.equal(clean.topicMedium, 'en');
@@ -129,20 +121,19 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
   assert.equal(clean.ambientPreset, 'off');
   assert.equal(clean.ambientVolume, 1);
   assert.equal(clean.cursorShip, false);
+  assert.equal(clean.mcqInvertImages, false);
   assert.equal('sweepTint' in clean, false);
   assert.equal('bgMode' in clean, false);
   assert.deepEqual(clean.homeCardOrder, ['analytics', 'todos']);
 });
 
-test('parseAndValidateBackupJson safely hydrates v1 backup payloads missing Phase 2 collections', () => {
+test('parseAndValidateBackupJson safely hydrates v1 backup payloads and v4 paper_attempts', () => {
   const v1Json = JSON.stringify({
     version: 1,
     exportedAt: '2026-12-01T00:00:00.000Z',
     study_sessions: [],
     todos: [],
     unit_statuses: {},
-    mcq_questions: [],
-    mcq_attempts: [],
     past_paper_logs: [
       {
         id: 'legacy-1',
@@ -170,10 +161,10 @@ test('parseAndValidateBackupJson safely hydrates v1 backup payloads missing Phas
   if (parsed.valid) {
     assert.equal(parsed.state.past_paper_logs[0].dateKey, '2026-12-01');
     assert.deepEqual(parsed.state.resources, []);
-    assert.deepEqual(parsed.state.books_vault, []);
-    assert.deepEqual(parsed.state.books_page_index, []);
+    assert.deepEqual(parsed.state.paper_attempts, []);
     assert.deepEqual(parsed.state.pinned_playlists, []);
     assert.equal(parsed.state.app_settings.cursorShip, false);
+    assert.equal(parsed.state.app_settings.mcqInvertImages, true);
     assert.equal(parsed.state.app_settings.audioSource, 'ambient');
     assert.equal(parsed.state.app_settings.spotifyAutoSync, false);
     assert.equal(parsed.state.app_settings.spotifyMonochromeArt, true);
@@ -202,18 +193,15 @@ test('hydrateStoreState and backup round-trip preserve valid pinned_playlists an
   assert.equal(hydrated.app_settings.spotifyMonochromeArt, false);
 
   const backupJson = JSON.stringify({
-    version: 3,
+    version: 4,
     exportedAt: '2026-12-24T00:00:00.000Z',
     study_sessions: [],
     todos: [],
     unit_statuses: {},
-    mcq_questions: [],
-    mcq_attempts: [],
+    paper_attempts: [],
     past_paper_logs: [],
     mistakes: [],
     resources: [],
-    books_vault: [],
-    books_page_index: [],
     pinned_playlists: hydrated.pinned_playlists,
     app_settings: hydrated.app_settings,
   });
@@ -250,7 +238,6 @@ test('sanitizeAppSettings defaults homeCards to all true and preserves partial b
 
 test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve custom card order safely', () => {
   assert.deepEqual(sanitizeHomeCardOrder(null), ['analytics', 'todos']);
-  // Legacy 'countdown' and unknown values are stripped while preserving user order
   assert.deepEqual(sanitizeHomeCardOrder(['todos', 'todos', 'subjects', 'countdown']), [
     'todos',
     'analytics',
@@ -258,24 +245,20 @@ test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve cu
 
   const movedUp = reorderHomeCardSection(['analytics', 'todos'], 'todos', 'up');
   assert.deepEqual(movedUp, ['todos', 'analytics']);
-  // Boundary clamp at index 0
   assert.deepEqual(reorderHomeCardSection(movedUp, 'todos', 'up'), ['todos', 'analytics']);
   const movedDown = reorderHomeCardSection(movedUp, 'todos', 'down');
   assert.deepEqual(movedDown, ['analytics', 'todos']);
 
   const backupJson = JSON.stringify({
-    version: 3,
+    version: 4,
     exportedAt: '2026-12-24T00:00:00.000Z',
     study_sessions: [],
     todos: [],
     unit_statuses: {},
-    mcq_questions: [],
-    mcq_attempts: [],
+    paper_attempts: [],
     past_paper_logs: [],
     mistakes: [],
     resources: [],
-    books_vault: [],
-    books_page_index: [],
     pinned_playlists: [],
     app_settings: {
       ...DEFAULT_APP_SETTINGS,
@@ -288,4 +271,3 @@ test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve cu
     assert.deepEqual(parsed.state.app_settings.homeCardOrder, ['todos', 'analytics']);
   }
 });
-

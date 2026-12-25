@@ -92,11 +92,11 @@ test('cursor spaceship visibility enforces desktop fine pointer, route exclusion
     }),
     false,
   );
-  // Hidden in Past Paper Runner
+  // Hidden in Fullscreen MCQ Mode
   assert.equal(
     shouldShowCursorShip({
       enabled: true,
-      routeView: 'mcq',
+      routeView: 'mcq-session',
       isFinePointer: true,
       prefersReducedMotion: false,
     }),

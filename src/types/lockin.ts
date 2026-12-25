@@ -2,7 +2,7 @@ export type SubjectId = 'biology' | 'chemistry' | 'physics';
 
 export type TopicMedium = 'en' | 'si';
 
-export type UnitStatus = 'Weak' | 'Revising' | 'Rusty' | 'Solid';
+export type UnitStatus = 'Not Started' | 'Revising' | 'Covered';
 
 export type StudyPresetId = 'stopwatch' | 'pomo25' | 'pomo50' | 'mcq2h' | 'essay3h';
 
@@ -98,40 +98,53 @@ export interface TodoItem {
   completedAt: string | null;
 }
 
-export interface WiwaranaMeta {
-  bookTitle: string;
-  year: number;
-  questionNumber: number;
-  pageOffset: number;
-  /** Prepared for Phase 4 private Supabase Storage signed PDF URLs */
-  storageBucketPath?: string;
-  notes?: string;
-}
-
-export interface McqQuestion {
+/**
+ * Metadata for an admin-uploaded image-pack Past Paper stored in private Supabase Storage (`paper-packs`).
+ * Wiwarana fields are strictly Physics-only (`subject === 'physics'`).
+ */
+export interface PaperPack {
+  /** Deterministic pack ID, e.g. "physics-2024" */
   id: string;
   subject: SubjectId;
-  unitId: string;
   year: number;
-  questionNumber: number;
-  stem: string;
-  options: [string, string, string, string, string];
-  correctOption: McqOptionNumber;
-  explanation?: string;
-  wiwarana?: WiwaranaMeta;
+  totalQuestions: number;
+  /** Ordered storage paths for questions 1..totalQuestions (e.g. "physics/2024/questions/q01.webp") */
+  questionPaths: string[];
+  /** Physics-only map of 1-based question number string ("1".."50") -> storage path ("physics/2024/wiwarana/w01.webp"). Always empty `{}` for Biology & Chemistry. */
+  wiwaranaPaths: Record<string, string>;
+  /** Optional answer key map: 1-based question number string ("1".."50") -> option 1..5 */
+  answers: Record<string, McqOptionNumber> | null;
+  hasAnswers: boolean;
+  /** Strictly Physics-only flag (always false for biology and chemistry) */
+  hasWiwarana: boolean;
+  /** Storage folder prefix inside `paper-packs` bucket (e.g. "physics/2024") */
+  storagePrefix: string;
+  uploadedBy?: string | null;
   createdAt: string;
+  updatedAt: string;
 }
 
-export interface McqAttempt {
+/**
+ * Completed Past Paper MCQ attempt (no unit_id classification).
+ */
+export interface PaperAttempt {
   id: string;
-  questionId: string;
+  paperId: string;
   subject: SubjectId;
-  unitId: string;
-  selectedOption: McqOptionNumber;
-  isCorrect: boolean;
-  flagged: boolean;
-  errorTag: ErrorTag | null;
-  attemptedAt: string;
+  year: number;
+  totalQuestions: number;
+  /** User answers map: 1-based question number ("1".."50") -> 1..5 */
+  answers: Record<string, McqOptionNumber>;
+  /** Sorted 1-based flagged question numbers */
+  flaggedNumbers: number[];
+  /** Sorted 1-based wrong question numbers (empty when ungraded) */
+  wrongNumbers: number[];
+  score: number | null;
+  maxScore: number | null;
+  accuracyPercent: number | null;
+  graded: boolean;
+  durationSeconds: number;
+  completedAt: string;
 }
 
 export type PaperLogType = 'Paper I (MCQ)' | 'Paper II (Essay / Structured)' | 'Paper II (Essay)';
@@ -158,8 +171,6 @@ export interface MistakeEntry {
   resourceUrl: string;
   errorTag: ErrorTag | null;
   reviewed?: boolean;
-  /** Present when auto-captured from an MCQ error tag inside PastPaperRunner */
-  sourceQuestionId?: string;
   createdAt: string;
 }
 
@@ -170,26 +181,6 @@ export interface ResourceLink {
   title: string;
   url: string;
   createdAt: string;
-}
-
-export interface BookVaultEntry {
-  id: string;
-  subject: SubjectId;
-  year: number;
-  bookTitle: string;
-  startPageOffset: number;
-  /** Prepared for Phase 4 private Supabase Storage signed PDF URLs */
-  storageBucketPath?: string;
-  updatedAt: string;
-}
-
-export interface BookPageIndexEntry {
-  id: string;
-  bookId: string;
-  qNumber: number;
-  pageNumber: number;
-  notes?: string;
-  updatedAt: string;
 }
 
 export type HomeCardSectionId = 'analytics' | 'todos';
@@ -216,6 +207,8 @@ export interface AppSettings {
   spotifyMonochromeArt: boolean;
   /** Optional desktop-only monochrome wireframe cursor spaceship */
   cursorShip: boolean;
+  /** Dark-Mode Invert CSS filter on Past Paper question & Physics Wiwarana images */
+  mcqInvertImages: boolean;
   /** Visibility toggles for Home Dashboard cards */
   homeCards: HomeCardsConfig;
   /** Custom display order for reorderable Home Dashboard sections below pinned Countdown & Subjects */
@@ -223,18 +216,15 @@ export interface AppSettings {
 }
 
 export interface LockInBackupPayload {
-  version: 1 | 2 | 3;
+  version: 1 | 2 | 3 | 4;
   exportedAt: string;
   study_sessions: StudySession[];
   todos: TodoItem[];
   unit_statuses: Record<string, UnitProgressRecord>;
-  mcq_questions: McqQuestion[];
-  mcq_attempts: McqAttempt[];
+  paper_attempts?: PaperAttempt[];
   past_paper_logs: PastPaperLog[];
   mistakes: MistakeEntry[];
   resources?: ResourceLink[];
-  books_vault?: BookVaultEntry[];
-  books_page_index?: BookPageIndexEntry[];
   pinned_playlists?: PinnedPlaylist[];
   app_settings: AppSettings;
 }
@@ -243,13 +233,10 @@ export interface LockInStoreState {
   study_sessions: StudySession[];
   todos: TodoItem[];
   unit_statuses: Record<string, UnitProgressRecord>;
-  mcq_questions: McqQuestion[];
-  mcq_attempts: McqAttempt[];
+  paper_attempts: PaperAttempt[];
   past_paper_logs: PastPaperLog[];
   mistakes: MistakeEntry[];
   resources: ResourceLink[];
-  books_vault: BookVaultEntry[];
-  books_page_index: BookPageIndexEntry[];
   pinned_playlists: PinnedPlaylist[];
   app_settings: AppSettings;
 }

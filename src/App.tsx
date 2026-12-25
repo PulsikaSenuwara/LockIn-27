@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { MonochromeGalaxyBackdrop } from './components/MonochromeGalaxyBackdrop';
 import { CursorSpaceship } from './components/CursorSpaceship';
@@ -7,10 +7,12 @@ import { LensFlareOverlay } from './components/LensFlareOverlay';
 import { HomeDashboard } from './components/HomeDashboard';
 import { SubjectView } from './components/SubjectView';
 import { StudyMode } from './components/StudyMode';
-import { PastPaperRunner } from './components/PastPaperRunner';
+import { PastPapersHub } from './components/PastPapersHub';
+import { PastPaperMcqMode } from './components/PastPaperMcqMode';
 import { FirstLoginMediumModal } from './components/FirstLoginMediumModal';
 import { SettingsModal } from './components/SettingsModal';
 import { AuthScreen } from './components/AuthScreen';
+import { SUBJECT_MAP } from './data/syllabus';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useSpotifyAuth } from './hooks/useSpotify';
 import { useSupabaseAuth } from './hooks/useSupabaseAuth';
@@ -32,6 +34,7 @@ import {
 } from './lib/storage';
 import {
   deleteRemoteRow,
+  fetchPaperPacks,
   pushPrivateStoreToSupabase,
   syncAndMigrateStoreWithSupabase,
   upsertAppSettingsToSupabase,
@@ -41,11 +44,10 @@ import type {
   AmbientPresetId,
   AppSettings,
   AudioSourceMode,
-  ErrorTag,
   LockInStoreState,
-  McqAttempt,
-  McqQuestion,
   MistakeEntry,
+  PaperAttempt,
+  PaperPack,
   PastPaperLog,
   ResourceLink,
   StudySession,
@@ -58,7 +60,14 @@ type RouteState =
   | { view: 'home' }
   | { view: 'subject'; subject: SubjectId }
   | { view: 'study'; subject: SubjectId; unitId: string | null }
-  | { view: 'mcq'; subject: SubjectId; unitId: string | 'all' };
+  | { view: 'papers'; subject: SubjectId }
+  | {
+      view: 'mcq-session';
+      subject: SubjectId;
+      pack: PaperPack;
+      reviewAttempt: PaperAttempt | null;
+      returnTo: 'subject' | 'papers';
+    };
 
 function isAutostart(): boolean {
   if (typeof window === 'undefined') return false;
@@ -81,6 +90,9 @@ export default function App() {
     seq: number;
   } | null>(null);
 
+  const [paperPacks, setPaperPacks] = useState<PaperPack[]>([]);
+  const [paperPacksLoading, setPaperPacksLoading] = useState(false);
+
   const isTransitioningRef = useRef(false);
   const revealSeqRef = useRef(0);
   const storeRef = useRef(store);
@@ -92,20 +104,34 @@ export default function App() {
   const [cloudSpotifyRefreshToken, setCloudSpotifyRefreshToken] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
 
-  const handleSupabaseSignedIn = useCallback(async (userId: string) => {
-    setAuthScreenManualOpen(false);
-    setContinuedOffline(false);
+  const refreshPaperPacks = useCallback(async () => {
+    setPaperPacksLoading(true);
     try {
-      const synced = await syncAndMigrateStoreWithSupabase(userId, storeRef.current);
-      if (synced) {
-        saveFullStoreState(synced.state);
-        setStore(synced.state);
-        setCloudSpotifyRefreshToken(synced.spotifyRefreshToken);
-      }
+      const res = await fetchPaperPacks();
+      setPaperPacks(res.packs);
     } finally {
-      setCloudSettingsHydratedUserId(userId);
+      setPaperPacksLoading(false);
     }
   }, []);
+
+  const handleSupabaseSignedIn = useCallback(
+    async (userId: string) => {
+      setAuthScreenManualOpen(false);
+      setContinuedOffline(false);
+      try {
+        const synced = await syncAndMigrateStoreWithSupabase(userId, storeRef.current);
+        if (synced) {
+          saveFullStoreState(synced.state);
+          setStore(synced.state);
+          setCloudSpotifyRefreshToken(synced.spotifyRefreshToken);
+        }
+        void refreshPaperPacks();
+      } finally {
+        setCloudSettingsHydratedUserId(userId);
+      }
+    },
+    [refreshPaperPacks],
+  );
 
   const supabaseAuth = useSupabaseAuth(handleSupabaseSignedIn);
   const cloudSettingsLoadedForUser =
@@ -118,12 +144,12 @@ export default function App() {
     onCloudRefreshTokenChange: setCloudSpotifyRefreshToken,
   });
 
-  // When signed out, clear hydration marker so the next sign-in always waits for cloud app_settings first
-  // without wiping local preferences, pinned playlists, or per-user Spotify tokens.
+  // When signed out, clear hydration marker & paper packs list without wiping local preferences or Spotify tokens.
   useEffect(() => {
     if (!supabaseAuth.user) {
       setCloudSettingsHydratedUserId(null);
       setCloudSpotifyRefreshToken(null);
+      setPaperPacks([]);
       if (syncDebounceRef.current !== null) {
         window.clearTimeout(syncDebounceRef.current);
         syncDebounceRef.current = null;
@@ -152,7 +178,7 @@ export default function App() {
     });
   }, []);
 
-  // Strict fallback: guarantee the splash screen unmounts within 1200ms even if animations/WebGL fail
+  // Strict fallback: guarantee the splash screen unmounts within 1200ms
   const handleSplashDone = useCallback(() => {
     setSplashDone(true);
   }, []);
@@ -196,8 +222,7 @@ export default function App() {
     [scheduleCloudSync],
   );
 
-  // Settings — immediately upsert app_settings (topic_medium, exam_date, bg_mode, sweep_tint,
-  // cursor_ship, home_cards, spotify_auto_sync, pinned_playlists) to Supabase when signed in.
+  // Settings — immediately upsert app_settings to Supabase when signed in.
   const handleUpdateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       const normalizedPatch: Partial<AppSettings> =
@@ -264,13 +289,13 @@ export default function App() {
     [supabaseAuth.user, updateSlice],
   );
 
-  // Syllabus Units
+  // Syllabus Units (Coverage Tracker ONLY: Not Started -> Revising -> Covered)
   const handleUpdateUnit = useCallback(
     (unitId: string, patch: Partial<Pick<UnitProgressRecord, 'status' | 'notes'>>) => {
       updateSlice('unit_statuses', (prev) => {
         const current = prev[unitId] ?? {
           unitId,
-          status: 'Revising' as const,
+          status: 'Not Started' as const,
           notes: '',
           updatedAt: new Date().toISOString(),
         };
@@ -353,41 +378,6 @@ export default function App() {
     [supabaseAuth.user, updateSlice],
   );
 
-  const handleAutoSaveMcqMistake = useCallback(
-    (question: McqQuestion, errorTag: ErrorTag | null) => {
-      updateSlice('mistakes', (prev) => {
-        const existingIdx = prev.findIndex((m) => m.sourceQuestionId === question.id);
-        if (!errorTag) {
-          if (existingIdx === -1) return prev;
-          return prev.map((m, idx) => (idx === existingIdx ? { ...m, errorTag: null } : m));
-        }
-        if (existingIdx !== -1) {
-          return prev.map((m, idx) =>
-            idx === existingIdx ? { ...m, errorTag, reviewed: false } : m,
-          );
-        }
-        const trimmedStem =
-          question.stem.length > 92 ? `${question.stem.slice(0, 92)}…` : question.stem;
-        return [
-          {
-            id: `mst-mcq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            subject: question.subject,
-            unitId: question.unitId,
-            title: `${question.year} Q${String(question.questionNumber).padStart(2, '0')} · ${trimmedStem}`,
-            details: question.explanation || `Correct option: (${question.correctOption})`,
-            resourceUrl: '',
-            errorTag,
-            reviewed: false,
-            sourceQuestionId: question.id,
-            createdAt: new Date().toISOString(),
-          },
-          ...prev,
-        ];
-      });
-    },
-    [updateSlice],
-  );
-
   const handleAddResource = useCallback(
     (entry: Omit<ResourceLink, 'id' | 'createdAt'>) => {
       updateSlice('resources', (prev) => [
@@ -464,101 +454,32 @@ export default function App() {
     [supabaseAuth.user?.id, updateSlice],
   );
 
-  // MCQs & Wiwarana Books Vault / Page Index
-  const handleAddQuestions = useCallback(
-    (items: McqQuestion[]) => {
-      updateSlice('mcq_questions', (prev) => [...items, ...prev]);
-    },
-    [updateSlice],
-  );
+  /**
+   * Completes a Past Paper MCQ attempt:
+   * 1. Saves PaperAttempt (no unit_id) to `paper_attempts`.
+   * 2. Logs elapsed time directly into `study_sessions` so Dashboard Worked Hours & Heatmap update automatically.
+   */
+  const handleCompletePaperAttempt = useCallback(
+    (attempt: PaperAttempt, startedAtIso: string) => {
+      updateSlice('paper_attempts', (prev) => [attempt, ...prev]);
 
-  const handleRecordAttempt = useCallback(
-    (attempt: McqAttempt) => {
-      updateSlice('mcq_attempts', (prev) => [...prev, attempt]);
-    },
-    [updateSlice],
-  );
-
-  const handleUpdateAttempt = useCallback(
-    (attemptId: string, patch: Partial<Pick<McqAttempt, 'flagged' | 'errorTag'>>) => {
-      updateSlice('mcq_attempts', (prev) =>
-        prev.map((a) => (a.id === attemptId ? { ...a, ...patch } : a)),
-      );
-    },
-    [updateSlice],
-  );
-
-  const handleSaveWiwaranaMapping = useCallback(
-    (params: {
-      question: McqQuestion;
-      bookTitle: string;
-      startPageOffset: number;
-      qPageOverride: number | null;
-      notes: string;
-    }) => {
-      const { question, bookTitle, startPageOffset, qPageOverride, notes } = params;
-      const nowIso = new Date().toISOString();
-      const storagePath = `wiwarana/${question.subject}/${question.year}.pdf`;
-      const existingBook = store.books_vault.find(
-        (b) => b.subject === question.subject && b.year === question.year,
-      );
-      const bookId = existingBook?.id ?? `book-${question.subject}-${question.year}`;
-
-      updateSlice('books_vault', (prev) => {
-        const exists = prev.some((b) => b.id === bookId);
-        const nextEntry = {
-          id: bookId,
-          subject: question.subject,
-          year: question.year,
-          bookTitle,
-          startPageOffset,
-          storageBucketPath: existingBook?.storageBucketPath ?? storagePath,
-          updatedAt: nowIso,
+      if (attempt.durationSeconds > 0) {
+        const endedDate = new Date(attempt.completedAt);
+        const session: StudySession = {
+          id: `ses-mcq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          subject: attempt.subject,
+          unitId: null,
+          preset: 'mcq2h',
+          intention: `${SUBJECT_MAP[attempt.subject].name} ${attempt.year} Paper I (MCQ)`,
+          durationSeconds: attempt.durationSeconds,
+          startedAt: startedAtIso,
+          endedAt: attempt.completedAt,
+          dateKey: getColomboDateKey(endedDate),
         };
-        return exists ? prev.map((b) => (b.id === bookId ? nextEntry : b)) : [nextEntry, ...prev];
-      });
-
-      updateSlice('books_page_index', (prev) => {
-        const filtered = prev.filter(
-          (idx) => !(idx.bookId === bookId && idx.qNumber === question.questionNumber),
-        );
-        if (qPageOverride === null && !notes) return filtered;
-        const pageNumber =
-          qPageOverride ?? Math.max(1, startPageOffset + Math.max(0, question.questionNumber - 1));
-        return [
-          {
-            id: `bpi-${bookId}-q${question.questionNumber}`,
-            bookId,
-            qNumber: question.questionNumber,
-            pageNumber,
-            notes: notes || undefined,
-            updatedAt: nowIso,
-          },
-          ...filtered,
-        ];
-      });
-
-      updateSlice('mcq_questions', (prev) =>
-        prev.map((q) =>
-          q.id === question.id
-            ? {
-                ...q,
-                wiwarana: {
-                  bookTitle,
-                  year: question.year,
-                  questionNumber: question.questionNumber,
-                  pageOffset:
-                    qPageOverride ??
-                    Math.max(1, startPageOffset + Math.max(0, question.questionNumber - 1)),
-                  storageBucketPath: storagePath,
-                  notes: notes || undefined,
-                },
-              }
-            : q,
-        ),
-      );
+        updateSlice('study_sessions', (prev) => [session, ...prev]);
+      }
     },
-    [store.books_vault, updateSlice],
+    [updateSlice],
   );
 
   // Export / Import JSON backup
@@ -585,9 +506,7 @@ export default function App() {
 
   /**
    * ONE unified GPU-only radial view-transition controller for ALL major view switches:
-   * Dashboard ↔ Subject, Subject ↔ Study Mode, Subject ↔ Past Paper Runner.
-   * Warps directly from the clicked button's center (or viewport center if omitted).
-   * Guarded by isTransitioningRef so double-taps can never stack or break sweeps.
+   * Dashboard ↔ Subject, Subject ↔ Study Mode, Subject ↔ Past Papers Hub, Past Papers ↔ Fullscreen MCQ Mode.
    */
   const navigateWithSweep = useCallback(
     (nextView: RouteState, originEventOrRect?: SweepOriginInput) => {
@@ -619,15 +538,7 @@ export default function App() {
     [navigateWithSweep, updateSlice],
   );
 
-  const questionCountByUnit = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const q of store.mcq_questions) {
-      counts[q.unitId] = (counts[q.unitId] ?? 0) + 1;
-    }
-    return counts;
-  }, [store.mcq_questions]);
-
-  const isStudyMode = route.view === 'study';
+  const isFullscreenFocus = route.view === 'study' || route.view === 'mcq-session';
   const showAuthScreen = shouldShowAuthGate({
     configured: supabaseAuth.configured,
     loading: supabaseAuth.loading,
@@ -648,64 +559,66 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-        <div
-          data-route={route.view}
-          data-bg-mode="galaxy"
-          data-sweeping={isSweeping ? 'true' : 'false'}
-          className="relative min-h-dvh w-full bg-[#0A0A0C] text-white"
-        >
-          {/* Locked lightweight Monochrome Galaxy backdrop — pauses/dims in Study Mode AND pauses during sweeps/drawers */}
-          <MonochromeGalaxyBackdrop
-            paused={isStudyMode}
-            sweeping={isSweeping || overlayOpen}
+      <div
+        data-route={route.view}
+        data-bg-mode="galaxy"
+        data-sweeping={isSweeping ? 'true' : 'false'}
+        className="relative min-h-dvh w-full bg-[#0A0A0C] text-white"
+      >
+        {/* Locked lightweight Monochrome Galaxy backdrop — pauses in Study Mode, Fullscreen MCQ Mode, & during sweeps/drawers */}
+        <MonochromeGalaxyBackdrop
+          paused={isFullscreenFocus}
+          sweeping={isSweeping || overlayOpen}
+        />
+
+        {/* Optional desktop-only monochrome wireframe cursor spaceship (auto-hidden in Study Mode & Fullscreen MCQ Mode) */}
+        <CursorSpaceship
+          enabled={store.app_settings.cursorShip}
+          routeView={route.view}
+          sweeping={isSweeping || overlayOpen}
+        />
+
+        {/* Curved optical lens wave + brief horizontal lens flare */}
+        <LensFlareOverlay />
+
+        {/* Brief liquid-metal splash screen — unmounts cleanly after initial load */}
+        {!splashDone && <LiquidMetalSplash onDone={handleSplashDone} />}
+
+        {/* Centered Pure-Monochrome Supabase Auth Screen */}
+        {showAuthScreen ? (
+          <AuthScreen
+            auth={supabaseAuth}
+            onContinueOffline={() => {
+              setContinuedOffline(true);
+              setAuthScreenManualOpen(false);
+            }}
+            onAuthSuccess={() => {
+              setContinuedOffline(false);
+              setAuthScreenManualOpen(false);
+            }}
           />
-
-          {/* Optional desktop-only monochrome wireframe cursor spaceship (behind glass UI, auto-hidden in Study Mode & Past Paper Runner) */}
-          <CursorSpaceship
-            enabled={store.app_settings.cursorShip}
-            routeView={route.view}
-            sweeping={isSweeping || overlayOpen}
-          />
-
-          {/* Curved optical lens wave + brief horizontal lens flare driven by --sweep-primary/--sweep-secondary */}
-          <LensFlareOverlay />
-
-          {/* Brief liquid-metal splash screen — unmounts cleanly after initial load */}
-          {!splashDone && <LiquidMetalSplash onDone={handleSplashDone} />}
-
-          {/* Centered Pure-Monochrome Supabase Auth Screen (auto-shown when configured & signed out, or opened from Settings) */}
-          {showAuthScreen ? (
-            <AuthScreen
-              auth={supabaseAuth}
-              onContinueOffline={() => {
-                setContinuedOffline(true);
-                setAuthScreenManualOpen(false);
-              }}
-              onAuthSuccess={() => {
-                setContinuedOffline(false);
-                setAuthScreenManualOpen(false);
-              }}
-            />
-          ) : (
-            <div
-              key={
-                route.view === 'home'
-                  ? 'home'
-                  : route.view === 'subject'
-                    ? `subject-${route.subject}`
-                    : route.view === 'study'
-                      ? `study-${route.subject}`
-                      : `mcq-${route.subject}`
-              }
-              data-testid="active-view-stage"
-              className={viewReveal ? 'relative z-10 animate-view-reveal' : undefined}
-              style={
-                viewReveal
-                  ? { transformOrigin: `${viewReveal.originX}px ${viewReveal.originY}px` }
-                  : undefined
-              }
-            >
-              {route.view === 'home' && (
+        ) : (
+          <div
+            key={
+              route.view === 'home'
+                ? 'home'
+                : route.view === 'subject'
+                  ? `subject-${route.subject}`
+                  : route.view === 'study'
+                    ? `study-${route.subject}`
+                    : route.view === 'papers'
+                      ? `papers-${route.subject}`
+                      : `mcq-session-${route.pack.id}`
+            }
+            data-testid="active-view-stage"
+            className={viewReveal ? 'relative z-10 animate-view-reveal' : undefined}
+            style={
+              viewReveal
+                ? { transformOrigin: `${viewReveal.originX}px ${viewReveal.originY}px` }
+                : undefined
+            }
+          >
+            {route.view === 'home' && (
               <HomeDashboard
                 examDate={store.app_settings.examDate}
                 sessions={store.study_sessions}
@@ -748,8 +661,13 @@ export default function App() {
                 pastPaperLogs={store.past_paper_logs}
                 mistakes={store.mistakes}
                 resources={store.resources}
-                attempts={store.mcq_attempts}
-                questionCountByUnit={questionCountByUnit}
+                paperPacks={paperPacks}
+                paperPacksLoading={paperPacksLoading}
+                paperAttempts={store.paper_attempts}
+                isAdmin={supabaseAuth.isAdmin}
+                userId={supabaseAuth.user?.id ?? null}
+                supabaseConfigured={supabaseAuth.configured}
+                isAuthenticated={Boolean(supabaseAuth.user)}
                 onBack={(sourceEl) => navigateWithSweep({ view: 'home' }, sourceEl)}
                 onOpenSettings={() => {
                   setSettingsFocusSection(null);
@@ -758,9 +676,34 @@ export default function App() {
                 onStartStudy={(unitId, sourceEl) =>
                   navigateWithSweep({ view: 'study', subject: route.subject, unitId }, sourceEl)
                 }
-                onOpenMcq={(unitId, sourceEl) =>
-                  navigateWithSweep({ view: 'mcq', subject: route.subject, unitId }, sourceEl)
+                onOpenPapersHub={(sourceEl) =>
+                  navigateWithSweep({ view: 'papers', subject: route.subject }, sourceEl)
                 }
+                onStartPaper={(pack, sourceEl) =>
+                  navigateWithSweep(
+                    {
+                      view: 'mcq-session',
+                      subject: pack.subject,
+                      pack,
+                      reviewAttempt: null,
+                      returnTo: 'subject',
+                    },
+                    sourceEl,
+                  )
+                }
+                onReviewPaper={(pack, attempt, sourceEl) =>
+                  navigateWithSweep(
+                    {
+                      view: 'mcq-session',
+                      subject: pack.subject,
+                      pack,
+                      reviewAttempt: attempt,
+                      returnTo: 'subject',
+                    },
+                    sourceEl,
+                  )
+                }
+                onRefreshPaperPacks={() => void refreshPaperPacks()}
                 onUpdateUnit={handleUpdateUnit}
                 onAddPastPaperLog={handleAddPastPaperLog}
                 onUpdatePastPaperLog={handleUpdatePastPaperLog}
@@ -770,6 +713,52 @@ export default function App() {
                 onDeleteMistake={handleDeleteMistake}
                 onAddResource={handleAddResource}
                 onDeleteResource={handleDeleteResource}
+              />
+            )}
+
+            {route.view === 'papers' && (
+              <PastPapersHub
+                subject={route.subject}
+                packs={paperPacks}
+                loading={paperPacksLoading}
+                attempts={store.paper_attempts}
+                isAdmin={supabaseAuth.isAdmin}
+                userId={supabaseAuth.user?.id ?? null}
+                supabaseConfigured={supabaseAuth.configured}
+                isAuthenticated={Boolean(supabaseAuth.user)}
+                onChangeSubject={(subject) => setRoute({ view: 'papers', subject })}
+                onBack={(sourceEl) =>
+                  navigateWithSweep({ view: 'subject', subject: route.subject }, sourceEl)
+                }
+                onOpenSettings={() => {
+                  setSettingsFocusSection(null);
+                  setSettingsOpen(true);
+                }}
+                onStartPaper={(pack, sourceEl) =>
+                  navigateWithSweep(
+                    {
+                      view: 'mcq-session',
+                      subject: pack.subject,
+                      pack,
+                      reviewAttempt: null,
+                      returnTo: 'papers',
+                    },
+                    sourceEl,
+                  )
+                }
+                onReviewPaper={(pack, attempt, sourceEl) =>
+                  navigateWithSweep(
+                    {
+                      view: 'mcq-session',
+                      subject: pack.subject,
+                      pack,
+                      reviewAttempt: attempt,
+                      returnTo: 'papers',
+                    },
+                    sourceEl,
+                  )
+                }
+                onRefreshPacks={() => void refreshPaperPacks()}
               />
             )}
 
@@ -809,69 +798,66 @@ export default function App() {
               />
             )}
 
-            {route.view === 'mcq' && (
-              <PastPaperRunner
-                subject={route.subject}
-                initialUnitId={route.unitId}
-                topicMedium={store.app_settings.topicMedium}
-                questions={store.mcq_questions}
-                attempts={store.mcq_attempts}
-                booksVault={store.books_vault}
-                booksPageIndex={store.books_page_index}
-                onBack={(sourceEl) =>
-                  navigateWithSweep({ view: 'subject', subject: route.subject }, sourceEl)
+            {route.view === 'mcq-session' && (
+              <PastPaperMcqMode
+                pack={route.pack}
+                initialReviewAttempt={route.reviewAttempt}
+                invertImages={store.app_settings.mcqInvertImages}
+                onToggleInvertImages={() =>
+                  handleUpdateSettings({ mcqInvertImages: !store.app_settings.mcqInvertImages })
                 }
-                onAddQuestions={handleAddQuestions}
-                onRecordAttempt={handleRecordAttempt}
-                onUpdateAttempt={handleUpdateAttempt}
-                onAutoSaveMcqMistake={handleAutoSaveMcqMistake}
-                onSaveWiwaranaMapping={handleSaveWiwaranaMapping}
-                supabaseConfigured={supabaseAuth.configured}
-                isAuthenticated={Boolean(supabaseAuth.user)}
-                isAdmin={supabaseAuth.isAdmin}
+                onCompleteAttempt={handleCompletePaperAttempt}
+                onExit={(sourceEl) =>
+                  navigateWithSweep(
+                    route.returnTo === 'papers'
+                      ? { view: 'papers', subject: route.subject }
+                      : { view: 'subject', subject: route.subject },
+                    sourceEl,
+                  )
+                }
                 onOverlayChange={setOverlayOpen}
               />
             )}
-            </div>
-          )}
+          </div>
+        )}
 
-          {/* First-open / first-login topicMedium picker modal */}
-          <FirstLoginMediumModal
-            open={showFirstMediumModal}
-            onSelect={handleSelectInitialMedium}
-          />
+        {/* First-open / first-login topicMedium picker modal */}
+        <FirstLoginMediumModal
+          open={showFirstMediumModal}
+          onSelect={handleSelectInitialMedium}
+        />
 
-          {/* Settings & Local Backup Modal */}
-          <SettingsModal
-            open={settingsOpen}
-            focusSection={settingsFocusSection}
-            settings={store.app_settings}
-            pinnedPlaylists={store.pinned_playlists}
-            spotify={spotify}
-            supabaseAuth={supabaseAuth}
-            onOpenAuthModal={() => setAuthScreenManualOpen(true)}
-            onClose={() => {
-              setSettingsOpen(false);
-              setSettingsFocusSection(null);
-            }}
-            onUpdateSettings={handleUpdateSettings}
-            onAddPinnedPlaylist={handleAddPinnedPlaylist}
-            onRemovePinnedPlaylist={handleRemovePinnedPlaylist}
-            onReorderPinnedPlaylist={handleReorderPinnedPlaylist}
-            onExportJson={handleExportJson}
-            onImportJson={handleImportJson}
-          />
+        {/* Settings & Local Backup Modal */}
+        <SettingsModal
+          open={settingsOpen}
+          focusSection={settingsFocusSection}
+          settings={store.app_settings}
+          pinnedPlaylists={store.pinned_playlists}
+          spotify={spotify}
+          supabaseAuth={supabaseAuth}
+          onOpenAuthModal={() => setAuthScreenManualOpen(true)}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsFocusSection(null);
+          }}
+          onUpdateSettings={handleUpdateSettings}
+          onAddPinnedPlaylist={handleAddPinnedPlaylist}
+          onRemovePinnedPlaylist={handleRemovePinnedPlaylist}
+          onReorderPinnedPlaylist={handleReorderPinnedPlaylist}
+          onExportJson={handleExportJson}
+          onImportJson={handleImportJson}
+        />
 
-          {/* Quiet pure-monochrome Offline PWA indicator when network is offline */}
-          {!isOnline && (
-            <div
-              role="status"
-              className="fixed bottom-4 left-4 z-50 rounded-full border border-white/15 bg-[#121215]/95 px-3.5 py-1.5 text-xs font-medium text-[#D4D4D8]"
-            >
-              Offline · Local storage active
-            </div>
-          )}
-        </div>
+        {/* Quiet pure-monochrome Offline PWA indicator when network is offline */}
+        {!isOnline && (
+          <div
+            role="status"
+            className="fixed bottom-4 left-4 z-50 rounded-full border border-white/15 bg-[#121215]/95 px-3.5 py-1.5 text-xs font-medium text-[#D4D4D8]"
+          >
+            Offline · Local storage active
+          </div>
+        )}
+      </div>
     </MotionConfig>
   );
 }

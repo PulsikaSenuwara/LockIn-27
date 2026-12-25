@@ -5,6 +5,7 @@ import {
   cycleUnitStatus,
   getUnitTitle,
   getUnitsBySubject,
+  normalizeUnitStatus,
 } from './syllabus';
 
 test('SYLLABUS_UNITS contains exactly 35 verbatim Sri Lanka A/L Bio Science units', () => {
@@ -27,11 +28,16 @@ test('SYLLABUS_UNITS contains exactly 35 verbatim Sri Lanka A/L Bio Science unit
   assert.equal(phys11?.title_en, 'Matter and Radiation');
 });
 
-test('cycleUnitStatus cycles cleanly through Weak -> Revising -> Rusty -> Solid -> Weak', () => {
-  assert.equal(cycleUnitStatus('Weak'), 'Revising');
-  assert.equal(cycleUnitStatus('Revising'), 'Rusty');
-  assert.equal(cycleUnitStatus('Rusty'), 'Solid');
-  assert.equal(cycleUnitStatus('Solid'), 'Weak');
+test('cycleUnitStatus cycles cleanly through Not Started -> Revising -> Covered -> Not Started and migrates legacy values', () => {
+  assert.equal(cycleUnitStatus('Not Started'), 'Revising');
+  assert.equal(cycleUnitStatus('Revising'), 'Covered');
+  assert.equal(cycleUnitStatus('Covered'), 'Not Started');
+
+  assert.equal(normalizeUnitStatus('Weak'), 'Not Started');
+  assert.equal(normalizeUnitStatus('Rusty'), 'Not Started');
+  assert.equal(normalizeUnitStatus('Solid'), 'Covered');
+  assert.equal(normalizeUnitStatus('Revising'), 'Revising');
+  assert.equal(normalizeUnitStatus('Covered'), 'Covered');
 });
 
 test('getUnitTitle switches only between title_si and title_en', () => {

@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { motion } from 'framer-motion';
 import { Check, ExternalLink, Link2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { SPRING_UI } from '../lib/motion';
-import { ERROR_TAGS } from '../lib/mcq';
+import { ERROR_TAGS } from '../lib/paperPacks';
 import { SUBJECT_MAP, getUnitById, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { getColomboDateKey } from '../lib/time';
 import type {
@@ -451,7 +451,7 @@ export function SubjectLogsTab({
             <div>
               <h2 className="text-base font-semibold text-white">Mistakes Bank</h2>
               <p className="mt-1 text-xs text-[#A1A1AA]">
-                Manual notes and auto-captured MCQ errors with unit &amp; tag filters.
+                Log tricky traps and review takeaways with unit &amp; error-tag filters.
               </p>
             </div>
             <span className="text-[11px] text-[#A1A1AA] tabular-nums">
@@ -577,7 +577,7 @@ export function SubjectLogsTab({
             {filteredMistakes.length === 0 ? (
               <p className="py-4 text-center text-xs text-[#52525B]">
                 {mistakes.length === 0
-                  ? 'No mistakes logged yet — add a note above or tag an error inside Past Paper MCQs.'
+                  ? 'No mistakes logged yet — add your first trap or key takeaway above.'
                   : 'No mistakes match the selected unit or error tag.'}
               </p>
             ) : (
@@ -616,7 +616,6 @@ export function SubjectLogsTab({
                       </p>
                       <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
                         {m.errorTag ?? 'Note'}
-                        {m.sourceQuestionId ? ' · Auto from MCQ' : ''}
                         {u ? ` · ${getUnitTitle(u, topicMedium)}` : ''}
                       </p>
                       {m.details && (

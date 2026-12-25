@@ -9,6 +9,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { MonochromeTabs } from './MonochromeTabs';
+import { PastPaperLibrary } from './PastPaperLibrary';
 import { SubjectLogsTab } from './SubjectLogsTab';
 import { SubjectStatsTab } from './SubjectStatsTab';
 import { SPRING_UI } from '../lib/motion';
@@ -17,11 +18,14 @@ import {
   cycleUnitStatus,
   getUnitTitle,
   getUnitsBySubject,
+  normalizeUnitStatus,
 } from '../data/syllabus';
+import { isWiwaranaAllowedForSubject } from '../lib/paperPacks';
 import { formatMinutesHuman } from '../lib/time';
 import type {
-  McqAttempt,
   MistakeEntry,
+  PaperAttempt,
+  PaperPack,
   PastPaperLog,
   ResourceLink,
   StudySession,
@@ -31,7 +35,7 @@ import type {
   UnitStatus,
 } from '../types/lockin';
 
-type SubjectSubTab = 'syllabus' | 'logs' | 'stats';
+type SubjectSubTab = 'syllabus' | 'papers' | 'logs' | 'stats';
 
 interface SubjectViewProps {
   subject: SubjectId;
@@ -41,12 +45,20 @@ interface SubjectViewProps {
   pastPaperLogs: readonly PastPaperLog[];
   mistakes: readonly MistakeEntry[];
   resources: readonly ResourceLink[];
-  attempts: readonly McqAttempt[];
-  questionCountByUnit: Record<string, number>;
+  paperPacks: readonly PaperPack[];
+  paperPacksLoading: boolean;
+  paperAttempts: readonly PaperAttempt[];
+  isAdmin: boolean;
+  userId: string | null;
+  supabaseConfigured: boolean;
+  isAuthenticated: boolean;
   onBack: (sourceEl: Element | null) => void;
   onOpenSettings: () => void;
   onStartStudy: (unitId: string | null, sourceEl: Element | null) => void;
-  onOpenMcq: (unitId: string | 'all', sourceEl: Element | null) => void;
+  onOpenPapersHub: (sourceEl: Element | null) => void;
+  onStartPaper: (pack: PaperPack, sourceEl: Element | null) => void;
+  onReviewPaper: (pack: PaperPack, attempt: PaperAttempt, sourceEl: Element | null) => void;
+  onRefreshPaperPacks: () => void;
   onUpdateUnit: (
     unitId: string,
     patch: Partial<Pick<UnitProgressRecord, 'status' | 'notes'>>,
@@ -65,10 +77,9 @@ interface SubjectViewProps {
 }
 
 const STATUS_STYLE: Record<UnitStatus, string> = {
-  Weak: 'border-white/10 bg-white/[0.03] text-[#71717A] font-normal',
-  Rusty: 'border-white/16 bg-white/[0.06] text-[#A1A1AA] font-medium',
+  'Not Started': 'border-white/10 bg-white/[0.03] text-[#71717A] font-normal',
   Revising: 'border-white/24 bg-white/[0.11] text-[#E4E4E7] font-medium',
-  Solid: 'border-white/50 bg-white text-[#0A0A0C] font-semibold',
+  Covered: 'border-white/50 bg-white text-[#0A0A0C] font-semibold',
 };
 
 export function SubjectView({
@@ -79,12 +90,20 @@ export function SubjectView({
   pastPaperLogs,
   mistakes,
   resources,
-  attempts,
-  questionCountByUnit,
+  paperPacks,
+  paperPacksLoading,
+  paperAttempts,
+  isAdmin,
+  userId,
+  supabaseConfigured,
+  isAuthenticated,
   onBack,
   onOpenSettings,
   onStartStudy,
-  onOpenMcq,
+  onOpenPapersHub,
+  onStartPaper,
+  onReviewPaper,
+  onRefreshPaperPacks,
   onUpdateUnit,
   onAddPastPaperLog,
   onUpdatePastPaperLog,
@@ -99,6 +118,7 @@ export function SubjectView({
   const [expandedUnitId, setExpandedUnitId] = useState<string | null>(null);
 
   const meta = SUBJECT_MAP[subject];
+  const allowWiwarana = isWiwaranaAllowedForSubject(subject);
   const units = useMemo(() => getUnitsBySubject(subject), [subject]);
 
   const subjectSessions = useMemo(
@@ -137,16 +157,27 @@ export function SubjectView({
     [resources, subject],
   );
 
+  const subjectPacksCount = useMemo(
+    () => paperPacks.filter((p) => p.subject === subject).length,
+    [paperPacks, subject],
+  );
+
   const totalSubjectMinutes = useMemo(
     () => subjectSessions.reduce((sum, s) => sum + s.durationSeconds / 60, 0),
     [subjectSessions],
   );
 
-  const solidCount = useMemo(
-    () =>
-      units.filter((u) => (unitStatuses[u.id]?.status ?? u.defaultStatus) === 'Solid').length,
-    [units, unitStatuses],
-  );
+  const coverageStats = useMemo(() => {
+    let covered = 0;
+    let revising = 0;
+    for (const u of units) {
+      const st = normalizeUnitStatus(unitStatuses[u.id]?.status ?? u.defaultStatus);
+      if (st === 'Covered') covered += 1;
+      else if (st === 'Revising') revising += 1;
+    }
+    const percent = units.length > 0 ? Math.round((covered / units.length) * 100) : 0;
+    return { covered, revising, total: units.length, percent };
+  }, [units, unitStatuses]);
 
   return (
     <main className="relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-5 pb-16 pt-6 sm:px-8 sm:pt-8">
@@ -182,7 +213,7 @@ export function SubjectView({
           <span className="mx-2 text-[#52525B]" aria-hidden="true">
             ·
           </span>
-          {solidCount}/{units.length} solid
+          {coverageStats.covered}/{coverageStats.total} covered
           {totalSubjectMinutes > 0 && (
             <>
               <span className="mx-2 text-[#52525B]" aria-hidden="true">
@@ -214,18 +245,18 @@ export function SubjectView({
             </span>
           </button>
 
-          {/* Right: Dark matte-obsidian button with subtle subtitle */}
+          {/* Right: Dark matte-obsidian Past Papers CTA (Wiwarana mentioned strictly for Physics ONLY) */}
           <button
             type="button"
-            onClick={(e) => onOpenMcq('all', e.currentTarget)}
+            onClick={(e) => onOpenPapersHub(e.currentTarget)}
             className="obsidian-glass-interactive group flex min-h-[104px] w-full items-center justify-between rounded-[24px] px-6 py-5 text-left sm:px-7"
           >
             <div>
               <span className="block text-lg font-bold tracking-[-0.02em] text-white sm:text-xl">
-                Past Paper Questions
+                Past Papers
               </span>
               <span className="mt-1 block text-xs font-medium text-[#A1A1AA]">
-                Classified MCQs · Wiwarana
+                {allowWiwarana ? 'MCQ Image Packs · Wiwarana' : 'MCQ Image Packs'}
               </span>
             </div>
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/14 bg-white/[0.06] text-white transition-colors duration-[180ms] group-hover:bg-white/14">
@@ -248,6 +279,7 @@ export function SubjectView({
             size="sm"
             options={[
               { value: 'syllabus', label: 'Syllabus Units' },
+              { value: 'papers', label: 'Past Papers' },
               { value: 'logs', label: 'Mistakes & Scores' },
               { value: 'stats', label: 'Stats' },
             ]}
@@ -255,56 +287,75 @@ export function SubjectView({
           <span className="text-xs text-[#71717A] tabular-nums">
             {activeTab === 'syllabus'
               ? 'Tap status to cycle · Tap row for notes'
-              : activeTab === 'logs'
-                ? `${subjectPaperLogs.length} scores · ${subjectMistakes.length} mistakes · ${subjectResources.length} links`
-                : `${subjectSessions.length} completed sessions`}
+              : activeTab === 'papers'
+                ? `${subjectPacksCount} paper pack${subjectPacksCount === 1 ? '' : 's'}`
+                : activeTab === 'logs'
+                  ? `${subjectPaperLogs.length} scores · ${subjectMistakes.length} mistakes · ${subjectResources.length} links`
+                  : `${subjectSessions.length} completed sessions`}
           </span>
         </div>
 
-        {/* TAB 1: Official Bilingual Syllabus Units (hairline-divided rows inside the single matte-obsidian panel) */}
+        {/* TAB 1: Official Bilingual NIE Syllabus Units — Coverage Tracker ONLY */}
         {activeTab === 'syllabus' && (
-          <div className="mt-2 divide-y divide-white/[0.07]">
-            {units.map((unit) => {
-              const record = unitStatuses[unit.id];
-              const status: UnitStatus = record?.status ?? unit.defaultStatus;
-              const notes = record?.notes ?? '';
-              const expanded = expandedUnitId === unit.id;
-              const qCount = questionCountByUnit[unit.id] ?? 0;
-              const title = getUnitTitle(unit, topicMedium);
+          <div className="mt-4">
+            {/* Compact monochrome coverage progress bar + count */}
+            <div
+              data-testid="syllabus-coverage-summary"
+              className="mb-3 rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3"
+            >
+              <div className="flex items-center justify-between gap-3 text-xs tabular-nums">
+                <span className="font-medium text-white">
+                  {coverageStats.covered} / {coverageStats.total} Covered
+                  {coverageStats.revising > 0 ? (
+                    <span className="ml-2 font-normal text-[#A1A1AA]">
+                      · {coverageStats.revising} Revising
+                    </span>
+                  ) : null}
+                </span>
+                <span className="font-mono text-[#A1A1AA]">{coverageStats.percent}%</span>
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                <div
+                  className="h-full rounded-full bg-white transition-[width] duration-300"
+                  style={{ width: `${coverageStats.percent}%` }}
+                />
+              </div>
+            </div>
 
-              return (
-                <div key={unit.id} className="py-3.5 first:pt-4 last:pb-1">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedUnitId(expanded ? null : unit.id)}
-                      aria-expanded={expanded}
-                      className="flex min-w-0 flex-1 items-center gap-4 text-left transition-colors duration-[180ms] hover:text-white"
-                    >
-                      <span className="w-6 shrink-0 font-mono text-xs font-medium text-[#52525B] tabular-nums">
-                        {String(unit.order).padStart(2, '0')}
-                      </span>
-                      <span
-                        className={`min-w-0 flex-1 text-sm font-medium text-white sm:text-[15px] ${
-                          topicMedium === 'si' ? 'font-sinhala leading-relaxed' : ''
-                        }`}
-                      >
-                        {title}
-                      </span>
-                      {expanded ? (
-                        <ChevronUp className="h-4 w-4 shrink-0 text-[#71717A]" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-[#52525B]" />
-                      )}
-                    </button>
+            <div className="divide-y divide-white/[0.07]">
+              {units.map((unit) => {
+                const record = unitStatuses[unit.id];
+                const status: UnitStatus = normalizeUnitStatus(
+                  record?.status ?? unit.defaultStatus,
+                );
+                const notes = record?.notes ?? '';
+                const expanded = expandedUnitId === unit.id;
+                const title = getUnitTitle(unit, topicMedium);
 
-                    <div className="flex shrink-0 items-center gap-2">
+                return (
+                  <div key={unit.id} className="py-3.5 first:pt-2 last:pb-1">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                       <button
                         type="button"
-                        onClick={(e) => onOpenMcq(unit.id, e.currentTarget)}
-                        className="inline-flex h-8 items-center rounded-full border border-white/10 bg-white/[0.03] px-3 text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/22 hover:text-white whitespace-nowrap tabular-nums"
+                        onClick={() => setExpandedUnitId(expanded ? null : unit.id)}
+                        aria-expanded={expanded}
+                        className="flex min-w-0 flex-1 items-center gap-4 text-left transition-colors duration-[180ms] hover:text-white"
                       >
-                        MCQs{qCount > 0 ? ` (${qCount})` : ''}
+                        <span className="w-6 shrink-0 font-mono text-xs font-medium text-[#52525B] tabular-nums">
+                          {String(unit.order).padStart(2, '0')}
+                        </span>
+                        <span
+                          className={`min-w-0 flex-1 text-sm font-medium text-white sm:text-[15px] ${
+                            topicMedium === 'si' ? 'font-sinhala leading-relaxed' : ''
+                          }`}
+                        >
+                          {title}
+                        </span>
+                        {expanded ? (
+                          <ChevronUp className="h-4 w-4 shrink-0 text-[#71717A]" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 shrink-0 text-[#52525B]" />
+                        )}
                       </button>
 
                       <motion.button
@@ -314,47 +365,66 @@ export function SubjectView({
                         onClick={() =>
                           onUpdateUnit(unit.id, { status: cycleUnitStatus(status) })
                         }
-                        aria-label={`Cycle mastery status for ${unit.title_en}, currently ${status}`}
-                        className={`inline-flex h-8 min-w-[80px] items-center justify-center rounded-full border px-3 text-xs transition-colors duration-[180ms] whitespace-nowrap ${STATUS_STYLE[status]}`}
+                        aria-label={`Cycle coverage status for ${unit.title_en}, currently ${status}`}
+                        className={`inline-flex h-8 min-w-[96px] shrink-0 items-center justify-center rounded-full border px-3 text-xs transition-colors duration-[180ms] whitespace-nowrap ${STATUS_STYLE[status]}`}
                       >
                         {status}
                       </motion.button>
                     </div>
-                  </div>
 
-                  {expanded && (
-                    <div className="mt-3.5 rounded-2xl border border-white/[0.08] bg-white/[0.02] p-4 sm:ml-10">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#71717A]">
-                        <span>{topicMedium === 'si' ? unit.title_en : unit.title_si}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => onStartStudy(unit.id, e.currentTarget)}
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-white hover:underline"
-                        >
-                          <Play className="h-3 w-3 fill-current" />
-                          <span>Study this unit</span>
-                        </button>
+                    {expanded && (
+                      <div className="mt-3.5 rounded-2xl border border-white/[0.08] bg-white/[0.02] p-4 sm:ml-10">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#71717A]">
+                          <span>{topicMedium === 'si' ? unit.title_en : unit.title_si}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => onStartStudy(unit.id, e.currentTarget)}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-white hover:underline"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            <span>Study this unit</span>
+                          </button>
+                        </div>
+                        <label htmlFor={`unit-notes-${unit.id}`} className="sr-only">
+                          Notes for {unit.title_en}
+                        </label>
+                        <textarea
+                          id={`unit-notes-${unit.id}`}
+                          rows={3}
+                          value={notes}
+                          onChange={(e) => onUpdateUnit(unit.id, { notes: e.target.value })}
+                          placeholder="Add key formulas, weak subtopics, or revision notes for this unit..."
+                          className="mt-2.5 w-full rounded-xl border border-white/10 bg-[#0A0A0C]/70 px-3.5 py-2.5 text-sm text-white placeholder:text-[#52525B] focus:border-white/25 focus:outline-none"
+                        />
                       </div>
-                      <label htmlFor={`unit-notes-${unit.id}`} className="sr-only">
-                        Notes for {unit.title_en}
-                      </label>
-                      <textarea
-                        id={`unit-notes-${unit.id}`}
-                        rows={3}
-                        value={notes}
-                        onChange={(e) => onUpdateUnit(unit.id, { notes: e.target.value })}
-                        placeholder="Add key formulas, weak subtopics, or past paper reminders for this unit..."
-                        className="mt-2.5 w-full rounded-xl border border-white/10 bg-[#0A0A0C]/70 px-3.5 py-2.5 text-sm text-white placeholder:text-[#52525B] focus:border-white/25 focus:outline-none"
-                      />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
-        {/* TAB 2: Mistakes & Scores (+ Resource Links Vault) */}
+        {/* TAB 2: Year-Grouped Image-Pack Past Papers Library */}
+        {activeTab === 'papers' && (
+          <div className="mt-5">
+            <PastPaperLibrary
+              subject={subject}
+              packs={paperPacks}
+              loading={paperPacksLoading}
+              attempts={paperAttempts}
+              isAdmin={isAdmin}
+              userId={userId}
+              supabaseConfigured={supabaseConfigured}
+              isAuthenticated={isAuthenticated}
+              onStartPaper={onStartPaper}
+              onReviewPaper={onReviewPaper}
+              onPacksChanged={onRefreshPaperPacks}
+            />
+          </div>
+        )}
+
+        {/* TAB 3: Mistakes & Scores (+ Resource Links Vault) */}
         {activeTab === 'logs' && (
           <div className="mt-5">
             <SubjectLogsTab
@@ -375,7 +445,7 @@ export function SubjectView({
           </div>
         )}
 
-        {/* TAB 3: Subject Stats (Pure Monochrome, ZERO Sliders) */}
+        {/* TAB 4: Subject Stats (Pure Monochrome, ZERO Sliders) */}
         {activeTab === 'stats' && (
           <div className="mt-5">
             <SubjectStatsTab
@@ -384,7 +454,6 @@ export function SubjectView({
               sessions={sessions}
               pastPaperLogs={pastPaperLogs}
               mistakes={mistakes}
-              attempts={attempts}
             />
           </div>
         )}

@@ -2,16 +2,13 @@ import type {
   AmbientPresetId,
   AppSettings,
   AudioSourceMode,
-  BookPageIndexEntry,
-  BookVaultEntry,
   ErrorTag,
   HomeCardSectionId,
   LockInBackupPayload,
   LockInStoreState,
-  McqAttempt,
   McqOptionNumber,
-  McqQuestion,
   MistakeEntry,
+  PaperAttempt,
   PaperLogType,
   PastPaperLog,
   PinnedPlaylist,
@@ -22,10 +19,10 @@ import type {
   TodoItem,
   TopicMedium,
   UnitProgressRecord,
-  UnitStatus,
 } from '../types/lockin';
+import { normalizeUnitStatus } from '../data/syllabus';
 import { DEFAULT_EXAM_DATE, getColomboDateKey } from './time';
-import { validateBackupPayload } from './mcq';
+import { sanitizeAnswersMap, validateBackupPayload } from './paperPacks';
 
 const STORAGE_PREFIX = 'lockin27:v1:';
 
@@ -33,13 +30,10 @@ export const STORAGE_KEYS = {
   study_sessions: `${STORAGE_PREFIX}study_sessions`,
   todos: `${STORAGE_PREFIX}todos`,
   unit_statuses: `${STORAGE_PREFIX}unit_statuses`,
-  mcq_questions: `${STORAGE_PREFIX}mcq_questions`,
-  mcq_attempts: `${STORAGE_PREFIX}mcq_attempts`,
+  paper_attempts: `${STORAGE_PREFIX}paper_attempts`,
   past_paper_logs: `${STORAGE_PREFIX}past_paper_logs`,
   mistakes: `${STORAGE_PREFIX}mistakes`,
   resources: `${STORAGE_PREFIX}resources`,
-  books_vault: `${STORAGE_PREFIX}books_vault`,
-  books_page_index: `${STORAGE_PREFIX}books_page_index`,
   pinned_playlists: `${STORAGE_PREFIX}pinned_playlists`,
   app_settings: `${STORAGE_PREFIX}app_settings`,
 } as const;
@@ -59,6 +53,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   spotifyAutoSync: false,
   spotifyMonochromeArt: true,
   cursorShip: false,
+  mcqInvertImages: true,
   homeCards: {
     countdown: true,
     workedHours: true,
@@ -80,7 +75,6 @@ const VALID_STUDY_PRESETS = new Set<StudyPresetId>([
   'essay3h',
 ]);
 const VALID_HOME_CARD_SECTIONS = new Set<HomeCardSectionId>(DEFAULT_HOME_CARD_ORDER);
-const VALID_UNIT_STATUSES = new Set<UnitStatus>(['Weak', 'Rusty', 'Revising', 'Solid']);
 const VALID_ERROR_TAGS = new Set<ErrorTag>([
   'Concept Gap',
   'Silly Mistake',
@@ -175,6 +169,10 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     : DEFAULT_APP_SETTINGS.ambientVolume;
   const cursorShip =
     typeof rec.cursorShip === 'boolean' ? rec.cursorShip : DEFAULT_APP_SETTINGS.cursorShip;
+  const mcqInvertImages =
+    typeof rec.mcqInvertImages === 'boolean'
+      ? rec.mcqInvertImages
+      : DEFAULT_APP_SETTINGS.mcqInvertImages;
   const audioSource: AudioSourceMode = VALID_AUDIO_SOURCES.has(rec.audioSource as AudioSourceMode)
     ? (rec.audioSource as AudioSourceMode)
     : DEFAULT_APP_SETTINGS.audioSource;
@@ -218,6 +216,7 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     spotifyAutoSync,
     spotifyMonochromeArt,
     cursorShip,
+    mcqInvertImages,
     homeCards,
     homeCardOrder,
   };
@@ -279,12 +278,9 @@ function sanitizeUnitStatuses(raw: unknown): Record<string, UnitProgressRecord> 
   const out: Record<string, UnitProgressRecord> = {};
   for (const [unitId, value] of Object.entries(raw)) {
     if (!isRecord(value)) continue;
-    const status: UnitStatus = VALID_UNIT_STATUSES.has(value.status as UnitStatus)
-      ? (value.status as UnitStatus)
-      : 'Revising';
     out[unitId] = {
       unitId: typeof value.unitId === 'string' && value.unitId ? value.unitId : unitId,
-      status,
+      status: normalizeUnitStatus(value.status),
       notes: typeof value.notes === 'string' ? value.notes : '',
       updatedAt: asIsoString(value.updatedAt, nowIso),
     };
@@ -292,94 +288,52 @@ function sanitizeUnitStatuses(raw: unknown): Record<string, UnitProgressRecord> 
   return out;
 }
 
-function sanitizeMcqQuestions(raw: unknown): McqQuestion[] {
+function sanitizeIntList(raw: unknown, maxVal: number): number[] {
   if (!Array.isArray(raw)) return [];
-  const nowIso = new Date().toISOString();
-  const out: McqQuestion[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
-    if (!isRecord(item)) continue;
-    const subject = asSubject(item.subject);
-    if (!subject) continue;
-    const stem = typeof item.stem === 'string' ? item.stem.trim() : '';
-    if (!stem) continue;
-    const rawOpts = Array.isArray(item.options) ? item.options : [];
-    const options: [string, string, string, string, string] = [
-      String(rawOpts[0] ?? ''),
-      String(rawOpts[1] ?? ''),
-      String(rawOpts[2] ?? ''),
-      String(rawOpts[3] ?? ''),
-      String(rawOpts[4] ?? ''),
-    ];
-    const correctNum = Number(item.correctOption);
-    const correctOption: McqOptionNumber =
-      correctNum >= 1 && correctNum <= 5 && Number.isInteger(correctNum)
-        ? (correctNum as McqOptionNumber)
-        : 1;
-    const year = Number(item.year);
-    const qNum = Number(item.questionNumber);
-
-    let wiwarana: McqQuestion['wiwarana'] = undefined;
-    if (isRecord(item.wiwarana) && typeof item.wiwarana.bookTitle === 'string') {
-      wiwarana = {
-        bookTitle: item.wiwarana.bookTitle,
-        year: Number.isFinite(Number(item.wiwarana.year)) ? Number(item.wiwarana.year) : Number.isFinite(year) ? year : 2024,
-        questionNumber: Number.isFinite(Number(item.wiwarana.questionNumber))
-          ? Number(item.wiwarana.questionNumber)
-          : Number.isFinite(qNum)
-            ? qNum
-            : i + 1,
-        pageOffset: Math.max(1, Number(item.wiwarana.pageOffset) || 1),
-        storageBucketPath:
-          typeof item.wiwarana.storageBucketPath === 'string'
-            ? item.wiwarana.storageBucketPath
-            : undefined,
-        notes: typeof item.wiwarana.notes === 'string' ? item.wiwarana.notes : undefined,
-      };
-    }
-
-    out.push({
-      id: asIsoString(item.id, `mcq-migrated-${i}`),
-      subject,
-      unitId: typeof item.unitId === 'string' ? item.unitId : '',
-      year: Number.isFinite(year) ? year : 2024,
-      questionNumber: Number.isFinite(qNum) ? qNum : i + 1,
-      stem,
-      options,
-      correctOption,
-      explanation: typeof item.explanation === 'string' ? item.explanation : undefined,
-      wiwarana,
-      createdAt: asIsoString(item.createdAt, nowIso),
-    });
-  }
-  return out;
+  return Array.from(
+    new Set(
+      raw
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= maxVal),
+    ),
+  ).sort((a, b) => a - b);
 }
 
-function sanitizeMcqAttempts(raw: unknown): McqAttempt[] {
+function sanitizePaperAttempts(raw: unknown): PaperAttempt[] {
   if (!Array.isArray(raw)) return [];
   const nowIso = new Date().toISOString();
-  const out: McqAttempt[] = [];
+  const out: PaperAttempt[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const item = raw[i];
     if (!isRecord(item)) continue;
     const subject = asSubject(item.subject);
-    if (!subject || typeof item.questionId !== 'string') continue;
-    const sel = Number(item.selectedOption);
-    const selectedOption: McqOptionNumber =
-      sel >= 1 && sel <= 5 && Number.isInteger(sel) ? (sel as McqOptionNumber) : 1;
-    const errorTag: ErrorTag | null = VALID_ERROR_TAGS.has(item.errorTag as ErrorTag)
-      ? (item.errorTag as ErrorTag)
-      : null;
+    const paperId = typeof item.paperId === 'string' ? item.paperId.trim() : '';
+    if (!subject || !paperId) continue;
+    const year = Number(item.year);
+    const totalQuestions = Math.min(50, Math.max(1, Number(item.totalQuestions) || 50));
+    const answers = sanitizeAnswersMap(item.answers, totalQuestions) ?? ({} as Record<string, McqOptionNumber>);
+    const graded = Boolean(item.graded);
+    const rawScore = Number(item.score);
+    const rawMax = Number(item.maxScore);
+    const rawAcc = Number(item.accuracyPercent);
+    const durationSeconds = Math.max(0, Math.round(Number(item.durationSeconds) || 0));
+
     out.push({
-      id: asIsoString(item.id, `att-migrated-${i}`),
-      questionId: item.questionId,
+      id: asIsoString(item.id, `pa-migrated-${i}`),
+      paperId,
       subject,
-      unitId: typeof item.unitId === 'string' ? item.unitId : '',
-      selectedOption,
-      isCorrect: Boolean(item.isCorrect),
-      flagged: Boolean(item.flagged),
-      errorTag,
-      attemptedAt: asIsoString(item.attemptedAt, nowIso),
+      year: Number.isFinite(year) ? year : 2024,
+      totalQuestions,
+      answers,
+      flaggedNumbers: sanitizeIntList(item.flaggedNumbers, totalQuestions),
+      wrongNumbers: graded ? sanitizeIntList(item.wrongNumbers, totalQuestions) : [],
+      score: graded && Number.isFinite(rawScore) ? Math.max(0, Math.round(rawScore)) : null,
+      maxScore: graded && Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : null,
+      accuracyPercent:
+        graded && Number.isFinite(rawAcc) ? Math.min(100, Math.max(0, Math.round(rawAcc))) : null,
+      graded,
+      durationSeconds,
+      completedAt: asIsoString(item.completedAt, nowIso),
     });
   }
   return out;
@@ -405,10 +359,16 @@ function sanitizePastPaperLogs(raw: unknown): PastPaperLog[] {
       id: asIsoString(item.id, `ppl-migrated-${i}`),
       subject,
       year: Number.isFinite(year) ? year : 2024,
-      paperLabel: typeof item.paperLabel === 'string' && item.paperLabel.trim() ? item.paperLabel : undefined,
+      paperLabel:
+        typeof item.paperLabel === 'string' && item.paperLabel.trim() ? item.paperLabel : undefined,
       paperType,
       score: Number.isFinite(score) && score >= 0 ? score : 0,
-      maxScore: Number.isFinite(maxScore) && maxScore > 0 ? maxScore : paperType === 'Paper I (MCQ)' ? 50 : 100,
+      maxScore:
+        Number.isFinite(maxScore) && maxScore > 0
+          ? maxScore
+          : paperType === 'Paper I (MCQ)'
+            ? 50
+            : 100,
       notes: typeof item.notes === 'string' ? item.notes : '',
       dateKey: asDateKey(item.dateKey, createdAt),
       createdAt,
@@ -440,8 +400,6 @@ function sanitizeMistakes(raw: unknown): MistakeEntry[] {
       resourceUrl: typeof item.resourceUrl === 'string' ? item.resourceUrl : '',
       errorTag,
       reviewed: Boolean(item.reviewed),
-      sourceQuestionId:
-        typeof item.sourceQuestionId === 'string' ? item.sourceQuestionId : undefined,
       createdAt: asIsoString(item.createdAt, nowIso),
     });
   }
@@ -467,59 +425,6 @@ function sanitizeResources(raw: unknown): ResourceLink[] {
       title,
       url,
       createdAt: asIsoString(item.createdAt, nowIso),
-    });
-  }
-  return out;
-}
-
-function sanitizeBooksVault(raw: unknown): BookVaultEntry[] {
-  if (!Array.isArray(raw)) return [];
-  const nowIso = new Date().toISOString();
-  const out: BookVaultEntry[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
-    if (!isRecord(item)) continue;
-    const subject = asSubject(item.subject);
-    if (!subject) continue;
-    const bookTitle = typeof item.bookTitle === 'string' ? item.bookTitle.trim() : '';
-    if (!bookTitle) continue;
-    const year = Number(item.year);
-    const startPageOffset = Math.max(1, Number(item.startPageOffset) || 1);
-    out.push({
-      id: asIsoString(item.id, `book-migrated-${i}`),
-      subject,
-      year: Number.isFinite(year) ? year : 2024,
-      bookTitle,
-      startPageOffset,
-      storageBucketPath:
-        typeof item.storageBucketPath === 'string'
-          ? item.storageBucketPath
-          : `wiwarana/${subject}/${Number.isFinite(year) ? year : 2024}.pdf`,
-      updatedAt: asIsoString(item.updatedAt, nowIso),
-    });
-  }
-  return out;
-}
-
-function sanitizeBooksPageIndex(raw: unknown): BookPageIndexEntry[] {
-  if (!Array.isArray(raw)) return [];
-  const nowIso = new Date().toISOString();
-  const out: BookPageIndexEntry[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
-    if (!isRecord(item)) continue;
-    const bookId = typeof item.bookId === 'string' ? item.bookId : '';
-    if (!bookId) continue;
-    const qNumber = Number(item.qNumber);
-    const pageNumber = Number(item.pageNumber);
-    if (!Number.isFinite(qNumber) || !Number.isFinite(pageNumber)) continue;
-    out.push({
-      id: asIsoString(item.id, `bpi-migrated-${i}`),
-      bookId,
-      qNumber,
-      pageNumber: Math.max(1, pageNumber),
-      notes: typeof item.notes === 'string' ? item.notes : undefined,
-      updatedAt: asIsoString(item.updatedAt, nowIso),
     });
   }
   return out;
@@ -555,21 +460,18 @@ export function createEmptyStoreState(): LockInStoreState {
     study_sessions: [],
     todos: [],
     unit_statuses: {},
-    mcq_questions: [],
-    mcq_attempts: [],
+    paper_attempts: [],
     past_paper_logs: [],
     mistakes: [],
     resources: [],
-    books_vault: [],
-    books_page_index: [],
     pinned_playlists: [],
     app_settings: { ...DEFAULT_APP_SETTINGS },
   };
 }
 
 /**
- * Pure migration & hydration function: safely normalizes arbitrary or legacy Phase 1/2
- * parsed slices into a guaranteed valid Phase 3 LockInStoreState.
+ * Pure migration & hydration function: safely normalizes arbitrary or legacy
+ * parsed slices into a guaranteed valid LockInStoreState.
  */
 export function hydrateStoreState(
   rawSlices: Partial<Record<keyof LockInStoreState, unknown>>,
@@ -578,13 +480,10 @@ export function hydrateStoreState(
     study_sessions: sanitizeStudySessions(rawSlices.study_sessions),
     todos: sanitizeTodos(rawSlices.todos),
     unit_statuses: sanitizeUnitStatuses(rawSlices.unit_statuses),
-    mcq_questions: sanitizeMcqQuestions(rawSlices.mcq_questions),
-    mcq_attempts: sanitizeMcqAttempts(rawSlices.mcq_attempts),
+    paper_attempts: sanitizePaperAttempts(rawSlices.paper_attempts),
     past_paper_logs: sanitizePastPaperLogs(rawSlices.past_paper_logs),
     mistakes: sanitizeMistakes(rawSlices.mistakes),
     resources: sanitizeResources(rawSlices.resources),
-    books_vault: sanitizeBooksVault(rawSlices.books_vault),
-    books_page_index: sanitizeBooksPageIndex(rawSlices.books_page_index),
     pinned_playlists: sanitizePinnedPlaylists(rawSlices.pinned_playlists),
     app_settings: sanitizeAppSettings(rawSlices.app_settings),
   };
@@ -615,13 +514,10 @@ export function loadStoreState(): LockInStoreState {
     study_sessions: safeReadRawJson(STORAGE_KEYS.study_sessions),
     todos: safeReadRawJson(STORAGE_KEYS.todos),
     unit_statuses: safeReadRawJson(STORAGE_KEYS.unit_statuses),
-    mcq_questions: safeReadRawJson(STORAGE_KEYS.mcq_questions),
-    mcq_attempts: safeReadRawJson(STORAGE_KEYS.mcq_attempts),
+    paper_attempts: safeReadRawJson(STORAGE_KEYS.paper_attempts),
     past_paper_logs: safeReadRawJson(STORAGE_KEYS.past_paper_logs),
     mistakes: safeReadRawJson(STORAGE_KEYS.mistakes),
     resources: safeReadRawJson(STORAGE_KEYS.resources),
-    books_vault: safeReadRawJson(STORAGE_KEYS.books_vault),
-    books_page_index: safeReadRawJson(STORAGE_KEYS.books_page_index),
     pinned_playlists: safeReadRawJson(STORAGE_KEYS.pinned_playlists),
     app_settings: safeReadRawJson(STORAGE_KEYS.app_settings),
   });
@@ -653,18 +549,15 @@ export function saveFullStoreState(state: LockInStoreState): void {
 
 export function buildBackupPayload(state: LockInStoreState): LockInBackupPayload {
   return {
-    version: 3,
+    version: 4,
     exportedAt: new Date().toISOString(),
     study_sessions: state.study_sessions,
     todos: state.todos,
     unit_statuses: state.unit_statuses,
-    mcq_questions: state.mcq_questions,
-    mcq_attempts: state.mcq_attempts,
+    paper_attempts: state.paper_attempts,
     past_paper_logs: state.past_paper_logs,
     mistakes: state.mistakes,
     resources: state.resources,
-    books_vault: state.books_vault,
-    books_page_index: state.books_page_index,
     pinned_playlists: state.pinned_playlists,
     app_settings: state.app_settings,
   };
@@ -684,13 +577,10 @@ export function parseAndValidateBackupJson(
         study_sessions: p.study_sessions,
         todos: p.todos,
         unit_statuses: p.unit_statuses,
-        mcq_questions: p.mcq_questions,
-        mcq_attempts: p.mcq_attempts,
+        paper_attempts: p.paper_attempts,
         past_paper_logs: p.past_paper_logs,
         mistakes: p.mistakes,
         resources: p.resources,
-        books_vault: p.books_vault,
-        books_page_index: p.books_page_index,
         pinned_playlists: p.pinned_playlists,
         app_settings: p.app_settings,
       }),

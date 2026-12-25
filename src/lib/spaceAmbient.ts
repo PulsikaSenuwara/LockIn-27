@@ -132,7 +132,7 @@ export function stepParallaxInPlace(
 // Cursor Spaceship Visibility & Kinematics
 // ============================================================================
 
-export type AmbientRouteView = 'home' | 'subject' | 'study' | 'mcq';
+export type AmbientRouteView = 'home' | 'subject' | 'study' | 'papers' | 'mcq' | 'mcq-session';
 
 export interface CursorShipVisibilityInput {
   enabled: boolean;
@@ -143,13 +143,19 @@ export interface CursorShipVisibilityInput {
 
 /**
  * Cursor spaceship is desktop/pointer-only, opt-in via Settings, and strictly
- * hidden in Study Mode, Past Paper Runner, and under prefers-reduced-motion.
+ * hidden in Study Mode, Fullscreen MCQ Mode, and under prefers-reduced-motion.
  */
 export function shouldShowCursorShip(input: CursorShipVisibilityInput): boolean {
   if (!input.enabled) return false;
   if (!input.isFinePointer) return false;
   if (input.prefersReducedMotion) return false;
-  if (input.routeView === 'study' || input.routeView === 'mcq') return false;
+  if (
+    input.routeView === 'study' ||
+    input.routeView === 'mcq' ||
+    input.routeView === 'mcq-session'
+  ) {
+    return false;
+  }
   return true;
 }
 

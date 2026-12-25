@@ -1,0 +1,1013 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Contrast,
+  Flag,
+  Grid2x2,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import { SlideToConfirm } from './SlideToConfirm';
+import { SUBJECT_MAP } from '../data/syllabus';
+import {
+  filterReviewQuestionNumbers,
+  getPhysicsWiwaranaPath,
+  getPreloadQuestionIndex,
+  gradePaperAttempt,
+  isWiwaranaAllowedForSubject,
+  type ReviewFilterMode,
+} from '../lib/paperPacks';
+import {
+  createPaperPackSignedUrl,
+  createPaperPackSignedUrls,
+} from '../lib/supabase';
+import { formatMinutesHuman, formatTimerClock } from '../lib/time';
+import type {
+  McqOptionNumber,
+  PaperAttempt,
+  PaperPack,
+} from '../types/lockin';
+
+interface PastPaperMcqModeProps {
+  pack: PaperPack;
+  /** Optional existing attempt to open straight in Post-Submit Review Mode */
+  initialReviewAttempt?: PaperAttempt | null;
+  invertImages: boolean;
+  onToggleInvertImages: () => void;
+  onCompleteAttempt: (attempt: PaperAttempt, startedAtIso: string) => void;
+  onExit: (sourceEl: Element | null) => void;
+  onOverlayChange?: (open: boolean) => void;
+}
+
+const MCQ_TIMER_SECONDS = 2 * 60 * 60; // Standard 2-hour G.C.E. A/L Paper I timer
+const OPTIONS: readonly McqOptionNumber[] = [1, 2, 3, 4, 5] as const;
+
+export function PastPaperMcqMode({
+  pack,
+  initialReviewAttempt = null,
+  invertImages,
+  onToggleInvertImages,
+  onCompleteAttempt,
+  onExit,
+  onOverlayChange,
+}: PastPaperMcqModeProps) {
+  const meta = SUBJECT_MAP[pack.subject];
+  /** STRICT PHYSICS-ONLY GATE — never true for Biology or Chemistry */
+  const allowWiwarana = isWiwaranaAllowedForSubject(pack.subject);
+
+  const [mode, setMode] = useState<'taking' | 'review'>(
+    initialReviewAttempt ? 'review' : 'taking',
+  );
+  const [reviewAttempt, setReviewAttempt] = useState<PaperAttempt | null>(
+    initialReviewAttempt,
+  );
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilterMode>('all');
+
+  const [currentIndex, setCurrentIndex] = useState(0); // 0-based index into displayedQuestionNumbers
+  const [answers, setAnswers] = useState<Record<string, McqOptionNumber>>({});
+  const [flaggedSet, setFlaggedSet] = useState<Set<number>>(() => new Set());
+
+  // Optional 2h countdown timer (plus silent elapsed tracking for study_sessions logging)
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const sessionStartedAtRef = useRef<string>(new Date().toISOString());
+
+  // Popovers & Physics-only Wiwarana drawer
+  const [jumpGridOpen, setJumpGridOpen] = useState(false);
+  const [submitSheetOpen, setSubmitSheetOpen] = useState(false);
+  const [wiwaranaOpen, setWiwaranaOpen] = useState(false);
+
+  // Signed URL cache & image loading states
+  const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
+  const [questionImgLoading, setQuestionImgLoading] = useState(true);
+  const [questionImgError, setQuestionImgError] = useState<string | null>(null);
+  const [wiwaranaImgLoading, setWiwaranaImgLoading] = useState(false);
+  const [wiwaranaImgError, setWiwaranaImgError] = useState<string | null>(null);
+
+  const stageScrollRef = useRef<HTMLDivElement | null>(null);
+  const wiwaranaScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Notify parent when any drawer/popover overlay is open
+  useEffect(() => {
+    onOverlayChange?.(jumpGridOpen || submitSheetOpen || (allowWiwarana && wiwaranaOpen));
+    return () => onOverlayChange?.(false);
+  }, [allowWiwarana, jumpGridOpen, onOverlayChange, submitSheetOpen, wiwaranaOpen]);
+
+  // Displayed 1-based question numbers (1..N in taking mode, filtered list in review mode)
+  const displayedQuestionNumbers = useMemo(() => {
+    if (mode === 'review' && reviewAttempt) {
+      return filterReviewQuestionNumbers(pack.totalQuestions, reviewAttempt, reviewFilter);
+    }
+    return Array.from({ length: pack.totalQuestions }, (_, i) => i + 1);
+  }, [mode, pack.totalQuestions, reviewAttempt, reviewFilter]);
+
+  // Keep currentIndex within bounds when review filter changes
+  useEffect(() => {
+    if (currentIndex >= displayedQuestionNumbers.length) {
+      setCurrentIndex(0);
+    }
+  }, [currentIndex, displayedQuestionNumbers.length]);
+
+  const currentQuestionNumber = displayedQuestionNumbers[currentIndex] ?? 1;
+  const currentQuestionPath = pack.questionPaths[currentQuestionNumber - 1] ?? null;
+  const currentWiwaranaPath = allowWiwarana
+    ? getPhysicsWiwaranaPath(pack, currentQuestionNumber)
+    : null;
+
+  // Batch-sign all question (and Physics-only Wiwarana) storage paths once on pack mount
+  useEffect(() => {
+    let cancelled = false;
+    const pathsToSign: string[] = [
+      ...pack.questionPaths,
+      ...(allowWiwarana ? Object.values(pack.wiwaranaPaths) : []),
+    ];
+    if (pathsToSign.length === 0) return;
+
+    void createPaperPackSignedUrls(pathsToSign, 3600).then((urlMap) => {
+      if (cancelled) return;
+      setSignedUrls((prev) => ({ ...prev, ...urlMap }));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allowWiwarana, pack]);
+
+  // Ensure current question URL is signed if missing (e.g. partial batch failure)
+  const retrySignPath = useCallback(async (path: string, isWiwarana: boolean) => {
+    if (isWiwarana) {
+      setWiwaranaImgLoading(true);
+      setWiwaranaImgError(null);
+    } else {
+      setQuestionImgLoading(true);
+      setQuestionImgError(null);
+    }
+    const res = await createPaperPackSignedUrl(path, 3600);
+    if ('url' in res) {
+      setSignedUrls((prev) => ({ ...prev, [path]: res.url }));
+    } else if (isWiwarana) {
+      setWiwaranaImgLoading(false);
+      setWiwaranaImgError(res.error);
+    } else {
+      setQuestionImgLoading(false);
+      setQuestionImgError(res.error);
+    }
+  }, []);
+
+  const currentQuestionUrl = currentQuestionPath ? signedUrls[currentQuestionPath] ?? null : null;
+  const currentWiwaranaUrl =
+    allowWiwarana && currentWiwaranaPath ? signedUrls[currentWiwaranaPath] ?? null : null;
+
+  // Reset image load state & scroll to top on question change
+  useEffect(() => {
+    setQuestionImgError(null);
+    setQuestionImgLoading(Boolean(currentQuestionPath));
+    stageScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    if (allowWiwarana) {
+      setWiwaranaImgError(null);
+      setWiwaranaImgLoading(Boolean(currentWiwaranaPath));
+      wiwaranaScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [allowWiwarana, currentQuestionPath, currentWiwaranaPath]);
+
+  // Background preload Q+1 image so switching to next question feels instant
+  useEffect(() => {
+    const nextIdx = getPreloadQuestionIndex(currentIndex, displayedQuestionNumbers.length);
+    if (nextIdx === null) return;
+    const nextQNum = displayedQuestionNumbers[nextIdx];
+    const nextPath = pack.questionPaths[nextQNum - 1];
+    const nextUrl = nextPath ? signedUrls[nextPath] : null;
+    if (!nextUrl) return;
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = nextUrl;
+  }, [currentIndex, displayedQuestionNumbers, pack.questionPaths, signedUrls]);
+
+  // Optional 2h MCQ timer + session elapsed counter (only ticks when timerRunning in taking mode)
+  useEffect(() => {
+    if (mode !== 'taking' || !timerRunning) return;
+    const id = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [mode, timerRunning]);
+
+  const handleSelectOption = useCallback(
+    (option: McqOptionNumber) => {
+      if (mode !== 'taking') return;
+      setAnswers((prev) => ({
+        ...prev,
+        [String(currentQuestionNumber)]: option,
+      }));
+    },
+    [currentQuestionNumber, mode],
+  );
+
+  const handleToggleFlag = useCallback(() => {
+    if (mode !== 'taking') return;
+    setFlaggedSet((prev) => {
+      const next = new Set(prev);
+      if (next.has(currentQuestionNumber)) {
+        next.delete(currentQuestionNumber);
+      } else {
+        next.add(currentQuestionNumber);
+      }
+      return next;
+    });
+  }, [currentQuestionNumber, mode]);
+
+  const handlePrev = useCallback(() => {
+    setCurrentIndex((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const handleNext = useCallback(() => {
+    setCurrentIndex((prev) =>
+      Math.min(Math.max(0, displayedQuestionNumbers.length - 1), prev + 1),
+    );
+  }, [displayedQuestionNumbers.length]);
+
+  const handleSubmitConfirmed = useCallback(() => {
+    setTimerRunning(false);
+    setSubmitSheetOpen(false);
+    // Use timer elapsedSeconds if timer was used, else real wall-clock delta since entering paper
+    const wallSeconds = Math.max(
+      1,
+      Math.round((Date.now() - new Date(sessionStartedAtRef.current).getTime()) / 1000),
+    );
+    const finalDuration = elapsedSeconds > 0 ? elapsedSeconds : wallSeconds;
+
+    const attempt = gradePaperAttempt({
+      pack,
+      userAnswers: answers,
+      flaggedNumbers: Array.from(flaggedSet),
+      durationSeconds: finalDuration,
+    });
+
+    onCompleteAttempt(attempt, sessionStartedAtRef.current);
+    setReviewAttempt(attempt);
+    setReviewFilter('all');
+    setCurrentIndex(0);
+    setMode('review');
+  }, [answers, elapsedSeconds, flaggedSet, onCompleteAttempt, pack]);
+
+  const handleRetake = useCallback(() => {
+    sessionStartedAtRef.current = new Date().toISOString();
+    setAnswers({});
+    setFlaggedSet(new Set());
+    setElapsedSeconds(0);
+    setTimerRunning(false);
+    setReviewAttempt(null);
+    setReviewFilter('all');
+    setCurrentIndex(0);
+    setWiwaranaOpen(false);
+    setJumpGridOpen(false);
+    setSubmitSheetOpen(false);
+    setMode('taking');
+  }, []);
+
+  // Keyboard shortcuts: 1-5, ArrowLeft/ArrowRight, F, Esc, and W ONLY when subject === 'physics'
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (submitSheetOpen) {
+          e.preventDefault();
+          setSubmitSheetOpen(false);
+          return;
+        }
+        if (jumpGridOpen) {
+          e.preventDefault();
+          setJumpGridOpen(false);
+          return;
+        }
+        if (allowWiwarana && wiwaranaOpen) {
+          e.preventDefault();
+          setWiwaranaOpen(false);
+          return;
+        }
+        return;
+      }
+
+      if (submitSheetOpen) return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handlePrev();
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleNext();
+        return;
+      }
+
+      if (mode === 'taking' && ['1', '2', '3', '4', '5'].includes(e.key)) {
+        e.preventDefault();
+        handleSelectOption(Number(e.key) as McqOptionNumber);
+        return;
+      }
+
+      if (mode === 'taking' && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        handleToggleFlag();
+        return;
+      }
+
+      // STRICT PHYSICS-ONLY SHORTCUT: `W` is completely ignored for Biology and Chemistry
+      if (allowWiwarana && (e.key === 'w' || e.key === 'W')) {
+        e.preventDefault();
+        setWiwaranaOpen((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    allowWiwarana,
+    handleNext,
+    handlePrev,
+    handleSelectOption,
+    handleToggleFlag,
+    jumpGridOpen,
+    mode,
+    submitSheetOpen,
+    wiwaranaOpen,
+  ]);
+
+  const answeredCount = Object.keys(answers).length;
+  const remainingTimerSeconds = Math.max(0, MCQ_TIMER_SECONDS - elapsedSeconds);
+  const currentChosenOption =
+    mode === 'review' && reviewAttempt
+      ? reviewAttempt.answers[String(currentQuestionNumber)] ?? null
+      : answers[String(currentQuestionNumber)] ?? null;
+  const currentCorrectOption =
+    mode === 'review' && pack.hasAnswers && pack.answers
+      ? pack.answers[String(currentQuestionNumber)] ?? null
+      : null;
+  const isCurrentFlagged =
+    mode === 'review' && reviewAttempt
+      ? reviewAttempt.flaggedNumbers.includes(currentQuestionNumber)
+      : flaggedSet.has(currentQuestionNumber);
+
+  const imageFilterStyle = invertImages
+    ? { filter: 'invert(1) hue-rotate(180deg)' }
+    : undefined;
+
+  return (
+    <div
+      data-testid="past-paper-mcq-mode"
+      data-subject={pack.subject}
+      data-mode={mode}
+      className="fixed inset-0 z-30 flex flex-col bg-[#050507] text-white"
+    >
+      {/* Top Fullscreen Chrome — ultra-clean obsidian bar */}
+      <header className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#08080B] px-3 py-2.5 sm:px-5">
+        <div className="flex items-center gap-2.5 sm:gap-3.5">
+          <button
+            type="button"
+            onClick={(e) => onExit(e.currentTarget)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Papers</span>
+          </button>
+
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-sm font-semibold tracking-tight text-white sm:text-base">
+              {meta.name} {pack.year}
+            </h1>
+            <span
+              data-testid="mcq-question-counter"
+              className="font-mono text-xs font-medium text-[#A1A1AA] tabular-nums"
+            >
+              Q {String(currentQuestionNumber).padStart(2, '0')} /{' '}
+              {String(pack.totalQuestions).padStart(2, '0')}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Optional 2h MCQ Timer (active taking mode only, zero timezone text) */}
+          {mode === 'taking' && (
+            <button
+              type="button"
+              onClick={() => setTimerRunning((prev) => !prev)}
+              aria-label={timerRunning ? 'Pause 2 hour timer' : 'Start 2 hour timer'}
+              title={timerRunning ? 'Pause timer' : 'Start / resume 2h timer'}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 font-mono text-xs tabular-nums transition-colors duration-[180ms] ${
+                timerRunning
+                  ? 'border-white/35 bg-white/12 text-white'
+                  : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
+              }`}
+            >
+              {timerRunning ? (
+                <Pause className="h-3 w-3" />
+              ) : (
+                <Play className="h-3 w-3 fill-current" />
+              )}
+              <span>{formatTimerClock(remainingTimerSeconds)}</span>
+            </button>
+          )}
+
+          {/* 1-Tap Dark-Mode Invert Toggle */}
+          <button
+            type="button"
+            onClick={onToggleInvertImages}
+            aria-pressed={invertImages}
+            aria-label="Toggle Dark-Mode Invert on paper images"
+            title={invertImages ? 'Dark-Mode Invert: On' : 'Dark-Mode Invert: Off'}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors duration-[180ms] ${
+              invertImages
+                ? 'border-white/35 bg-white text-[#0A0A0C]'
+                : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
+            }`}
+          >
+            <Contrast className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Invert</span>
+          </button>
+
+          {/* Compact 1-50 Jump Grid Popover Trigger */}
+          <button
+            type="button"
+            onClick={() => setJumpGridOpen((prev) => !prev)}
+            aria-expanded={jumpGridOpen}
+            aria-label="Open question jump grid"
+            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium tabular-nums transition-colors duration-[180ms] ${
+              jumpGridOpen
+                ? 'border-white/40 bg-white/14 text-white'
+                : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
+            }`}
+          >
+            <Grid2x2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {mode === 'taking' ? `${answeredCount}/${pack.totalQuestions}` : 'Grid'}
+            </span>
+          </button>
+
+          {/* STRICT PHYSICS-ONLY WIWARANA BUTTON (Never rendered for Biology or Chemistry) */}
+          {allowWiwarana && (
+            <button
+              type="button"
+              data-testid="physics-wiwarana-button"
+              onClick={() => setWiwaranaOpen((prev) => !prev)}
+              aria-expanded={wiwaranaOpen}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors duration-[180ms] ${
+                wiwaranaOpen
+                  ? 'border-white bg-white text-[#0A0A0C]'
+                  : 'border-white/20 bg-white/[0.06] text-white hover:border-white/40 hover:bg-white/12'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>Wiwarana</span>
+              <kbd className="hidden rounded border border-current/25 px-1 font-mono text-[10px] opacity-70 sm:inline">
+                W
+              </kbd>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Post-Submit Review Summary & Filter Strip */}
+      {mode === 'review' && reviewAttempt && (
+        <div
+          data-testid="mcq-review-bar"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0B0B0F] px-4 py-2.5 sm:px-6"
+        >
+          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+            <span className="font-semibold text-white">
+              {reviewAttempt.graded &&
+              reviewAttempt.score !== null &&
+              reviewAttempt.maxScore !== null
+                ? `Score: ${reviewAttempt.score} / ${reviewAttempt.maxScore} (${reviewAttempt.accuracyPercent ?? 0}%)`
+                : 'Completed · Ungraded'}
+            </span>
+            <span className="text-[#52525B]" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-[#A1A1AA]">
+              Time: {formatMinutesHuman(reviewAttempt.durationSeconds / 60)}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all' as ReviewFilterMode, label: `All (${pack.totalQuestions})` },
+                ...(reviewAttempt.graded
+                  ? [
+                      {
+                        id: 'wrong' as ReviewFilterMode,
+                        label: `Wrong (${reviewAttempt.wrongNumbers.length})`,
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'flagged' as ReviewFilterMode,
+                  label: `Flagged (${reviewAttempt.flaggedNumbers.length})`,
+                },
+              ]
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setReviewFilter(tab.id);
+                  setCurrentIndex(0);
+                }}
+                className={`h-8 rounded-full border px-3 text-xs font-medium tabular-nums transition-colors duration-[180ms] ${
+                  reviewFilter === tab.id
+                    ? 'border-white/50 bg-white text-[#0A0A0C]'
+                    : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={handleRetake}
+              className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-3 text-xs font-medium text-white hover:bg-white/10"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Retake</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Question Image Stage + Optional Physics Wiwarana Side Panel */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={stageScrollRef}
+          className="flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7"
+        >
+          <div className="mx-auto flex w-full max-w-4xl flex-col items-center">
+            {displayedQuestionNumbers.length === 0 ? (
+              <div className="my-16 rounded-2xl border border-white/10 bg-white/[0.02] px-6 py-10 text-center">
+                <p className="text-sm font-medium text-white">
+                  {reviewFilter === 'wrong'
+                    ? 'Zero wrong answers in this paper.'
+                    : 'No flagged questions in this paper.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewFilter('all');
+                    setCurrentIndex(0);
+                  }}
+                  className="mt-4 inline-flex h-9 items-center rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C]"
+                >
+                  Show All Questions
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* Question Image Frame */}
+                <div
+                  className={`relative w-full overflow-hidden rounded-[22px] border p-3 sm:p-5 ${
+                    invertImages
+                      ? 'border-white/12 bg-[#0B0B0E]'
+                      : 'border-white/16 bg-[#F8F8FA]'
+                  }`}
+                >
+                  {questionImgLoading && !questionImgError && (
+                    <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-xs text-[#71717A]">
+                      <div className="h-5 w-5 animate-spin rounded-full border-2 border-white/15 border-t-white/80" />
+                      <span>Loading Q{String(currentQuestionNumber).padStart(2, '0')}...</span>
+                    </div>
+                  )}
+
+                  {questionImgError && (
+                    <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 px-4 text-center">
+                      <p className="text-sm font-medium text-white">
+                        Unable to load question image
+                      </p>
+                      <p className="text-xs text-[#A1A1AA]">{questionImgError}</p>
+                      {currentQuestionPath && (
+                        <button
+                          type="button"
+                          onClick={() => void retrySignPath(currentQuestionPath, false)}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C]"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Retry</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {currentQuestionUrl && !questionImgError && (
+                    <img
+                      key={currentQuestionUrl}
+                      src={currentQuestionUrl}
+                      alt={`${meta.name} ${pack.year} Question ${currentQuestionNumber}`}
+                      decoding="async"
+                      onLoad={() => setQuestionImgLoading(false)}
+                      onError={() => {
+                        setQuestionImgLoading(false);
+                        setQuestionImgError('Signed image failed to load. Please retry.');
+                      }}
+                      style={imageFilterStyle}
+                      className={`mx-auto block h-auto max-w-full select-none rounded-lg ${
+                        questionImgLoading ? 'hidden' : 'block'
+                      }`}
+                    />
+                  )}
+                </div>
+
+                {/* Review Mode Answer Comparison Strip */}
+                {mode === 'review' && (
+                  <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                      <span className="text-[#A1A1AA]">
+                        Your choice:{' '}
+                        <strong className="font-mono text-white">
+                          {currentChosenOption ? `(${currentChosenOption})` : 'Skipped'}
+                        </strong>
+                      </span>
+                      {currentCorrectOption !== null && (
+                        <span className="text-[#A1A1AA]">
+                          Answer key:{' '}
+                          <strong className="font-mono text-white">
+                            ({currentCorrectOption})
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+
+                    {currentCorrectOption !== null && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                          currentChosenOption === currentCorrectOption
+                            ? 'border-white/50 bg-white text-[#0A0A0C]'
+                            : 'border-white/20 bg-white/[0.06] text-[#D4D4D8]'
+                        }`}
+                      >
+                        {currentChosenOption === currentCorrectOption ? (
+                          <>
+                            <Check className="h-3 w-3" strokeWidth={2.8} />
+                            <span>Correct</span>
+                          </>
+                        ) : (
+                          <span>Incorrect</span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* STRICT PHYSICS-ONLY WIWARANA SLIDE-OVER DRAWER (Never mounted for Bio/Chem) */}
+        {allowWiwarana && wiwaranaOpen && (
+          <>
+            {/* Mobile backdrop */}
+            <div
+              onClick={() => setWiwaranaOpen(false)}
+              className="fixed inset-0 z-30 bg-black/70 sm:hidden"
+              aria-hidden="true"
+            />
+            <aside
+              data-testid="physics-wiwarana-drawer"
+              aria-label="Physics Wiwarana explanation"
+              className="fixed inset-x-0 bottom-0 z-40 flex h-[76dvh] flex-col rounded-t-[24px] border-t border-white/15 bg-[#0A0A0E] sm:static sm:z-10 sm:h-auto sm:w-[440px] sm:shrink-0 sm:rounded-none sm:border-l sm:border-t-0 lg:w-[500px]"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-white/80" />
+                  <h2 className="text-xs font-semibold tracking-wide text-white uppercase">
+                    Physics Wiwarana · Q{String(currentQuestionNumber).padStart(2, '0')}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWiwaranaOpen(false)}
+                  aria-label="Close Wiwarana drawer"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/12 text-[#A1A1AA] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div
+                ref={wiwaranaScrollRef}
+                className="flex-1 overflow-y-auto p-4"
+              >
+                {!currentWiwaranaPath ? (
+                  <div className="flex h-full min-h-[220px] flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.02] px-5 py-8 text-center">
+                    <p className="text-sm font-medium text-[#D4D4D8]">
+                      No Wiwarana image for this question
+                    </p>
+                  </div>
+                ) : (
+                  <div
+                    className={`overflow-hidden rounded-2xl border p-2.5 ${
+                      invertImages
+                        ? 'border-white/12 bg-[#0B0B0E]'
+                        : 'border-white/16 bg-[#F8F8FA]'
+                    }`}
+                  >
+                    {wiwaranaImgLoading && !wiwaranaImgError && (
+                      <div className="flex min-h-[200px] items-center justify-center text-xs text-[#71717A]">
+                        Loading Wiwarana...
+                      </div>
+                    )}
+
+                    {wiwaranaImgError && (
+                      <div className="flex min-h-[200px] flex-col items-center justify-center gap-3 text-center">
+                        <p className="text-xs text-[#A1A1AA]">{wiwaranaImgError}</p>
+                        <button
+                          type="button"
+                          onClick={() => void retrySignPath(currentWiwaranaPath, true)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C]"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>Retry</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {currentWiwaranaUrl && !wiwaranaImgError && (
+                      <img
+                        key={currentWiwaranaUrl}
+                        src={currentWiwaranaUrl}
+                        alt={`Physics ${pack.year} Question ${currentQuestionNumber} Wiwarana`}
+                        decoding="async"
+                        onLoad={() => setWiwaranaImgLoading(false)}
+                        onError={() => {
+                          setWiwaranaImgLoading(false);
+                          setWiwaranaImgError('Unable to load Wiwarana image.');
+                        }}
+                        style={imageFilterStyle}
+                        className={`mx-auto block h-auto w-full select-none rounded-lg ${
+                          wiwaranaImgLoading ? 'hidden' : 'block'
+                        }`}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            </aside>
+          </>
+        )}
+
+        {/* Compact 1–50 Jump Grid Popover */}
+        {jumpGridOpen && (
+          <div
+            data-testid="mcq-jump-grid-popover"
+            className="absolute right-3 top-3 z-30 w-[min(92vw,340px)] rounded-2xl border border-white/16 bg-[#0C0C10] p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)] sm:right-5"
+          >
+            <div className="flex items-center justify-between gap-2 pb-3">
+              <span className="text-xs font-semibold text-white">
+                Jump to Question (1–{pack.totalQuestions})
+              </span>
+              <button
+                type="button"
+                onClick={() => setJumpGridOpen(false)}
+                aria-label="Close jump grid"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#A1A1AA] hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10 sm:gap-1">
+              {Array.from({ length: pack.totalQuestions }, (_, idx) => {
+                const qNum = idx + 1;
+                const isCurrent = qNum === currentQuestionNumber;
+                const isAnswered =
+                  mode === 'review' && reviewAttempt
+                    ? Boolean(reviewAttempt.answers[String(qNum)])
+                    : Boolean(answers[String(qNum)]);
+                const isFlagged =
+                  mode === 'review' && reviewAttempt
+                    ? reviewAttempt.flaggedNumbers.includes(qNum)
+                    : flaggedSet.has(qNum);
+                const isWrong =
+                  mode === 'review' && reviewAttempt
+                    ? reviewAttempt.wrongNumbers.includes(qNum)
+                    : false;
+
+                return (
+                  <button
+                    key={qNum}
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'review' && reviewFilter !== 'all') {
+                        setReviewFilter('all');
+                        setCurrentIndex(qNum - 1);
+                      } else {
+                        const targetIdx = displayedQuestionNumbers.indexOf(qNum);
+                        setCurrentIndex(targetIdx >= 0 ? targetIdx : 0);
+                      }
+                      setJumpGridOpen(false);
+                    }}
+                    className={`relative flex h-8 items-center justify-center rounded-lg border font-mono text-[11px] tabular-nums transition-colors duration-150 ${
+                      isCurrent
+                        ? 'border-white bg-white font-bold text-[#0A0A0C]'
+                        : isWrong
+                          ? 'border-white/30 border-dashed bg-white/[0.06] text-[#E4E4E7]'
+                          : isAnswered
+                            ? 'border-white/28 bg-white/14 text-white'
+                            : 'border-white/10 bg-white/[0.02] text-[#71717A] hover:border-white/25 hover:text-white'
+                    }`}
+                  >
+                    {qNum}
+                    {isFlagged && (
+                      <span
+                        aria-label="Flagged"
+                        className={`absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full ${
+                          isCurrent ? 'bg-[#0A0A0C]' : 'bg-white'
+                        }`}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-white/[0.08] pt-2.5 text-[10px] text-[#71717A]">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded bg-white" />
+                Current
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded border border-white/28 bg-white/14" />
+                Answered
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                Flagged
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Monochrome Control Dock */}
+      <footer className="relative z-20 border-t border-white/[0.08] bg-[#08080B] px-3 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3">
+          {/* Option Pills 1-5 */}
+          <div
+            role="radiogroup"
+            aria-label={`Select answer for Question ${currentQuestionNumber}`}
+            className="flex items-center gap-1.5 sm:gap-2"
+          >
+            {OPTIONS.map((opt) => {
+              const selected = currentChosenOption === opt;
+              const isCorrectInReview =
+                mode === 'review' && currentCorrectOption === opt;
+              const isWrongSelectedInReview =
+                mode === 'review' &&
+                selected &&
+                currentCorrectOption !== null &&
+                currentCorrectOption !== opt;
+
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={mode === 'review'}
+                  onClick={() => handleSelectOption(opt)}
+                  className={`flex h-11 w-11 items-center justify-center rounded-full border font-mono text-sm font-semibold tabular-nums transition-colors duration-150 sm:h-11 sm:w-12 ${
+                    isCorrectInReview
+                      ? 'border-white bg-white text-[#0A0A0C]'
+                      : isWrongSelectedInReview
+                        ? 'border-white/45 border-dashed bg-white/15 text-white line-through'
+                        : selected
+                          ? 'border-white bg-white text-[#0A0A0C]'
+                          : 'border-white/14 bg-white/[0.04] text-[#D4D4D8] hover:border-white/35 hover:bg-white/[0.09] hover:text-white disabled:hover:border-white/14 disabled:hover:bg-white/[0.04]'
+                  }`}
+                >
+                  {opt}
+                </button>
+              );
+            })}
+
+            {mode === 'taking' && (
+              <button
+                type="button"
+                onClick={handleToggleFlag}
+                aria-pressed={isCurrentFlagged}
+                aria-label={isCurrentFlagged ? 'Unflag question' : 'Flag question'}
+                title="Flag question (F)"
+                className={`ml-1 flex h-11 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors duration-150 ${
+                  isCurrentFlagged
+                    ? 'border-white/45 bg-white/16 text-white'
+                    : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
+                }`}
+              >
+                <Flag className={`h-3.5 w-3.5 ${isCurrentFlagged ? 'fill-current' : ''}`} />
+                <span className="hidden sm:inline">{isCurrentFlagged ? 'Flagged' : 'Flag'}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Prev / Next + Finish Paper */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={currentIndex <= 0}
+              onClick={handlePrev}
+              aria-label="Previous question"
+              className="inline-flex h-10 items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-[#E4E4E7] transition-colors duration-150 hover:border-white/28 hover:text-white disabled:opacity-35"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              <span className="hidden sm:inline">Prev</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={currentIndex >= displayedQuestionNumbers.length - 1}
+              onClick={handleNext}
+              aria-label="Next question"
+              className="inline-flex h-10 items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-3.5 text-xs font-medium text-[#E4E4E7] transition-colors duration-150 hover:border-white/28 hover:text-white disabled:opacity-35"
+            >
+              <span className="hidden sm:inline">Next</span>
+              <ChevronRight className="h-4 w-4" />
+            </button>
+
+            {mode === 'taking' && (
+              <button
+                type="button"
+                onClick={() => setSubmitSheetOpen(true)}
+                className="inline-flex h-10 items-center rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-150 hover:bg-[#E4E4E7]"
+              >
+                Finish Paper
+              </button>
+            )}
+          </div>
+        </div>
+      </footer>
+
+      {/* Finish Paper Confirmation Sheet with OG Monochrome Liquid-Silver SlideToConfirm */}
+      {submitSheetOpen && mode === 'taking' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Submit Past Paper"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4"
+        >
+          <div className="obsidian-glass w-full max-w-md rounded-[26px] p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight text-white">
+                  Finish {meta.name} {pack.year}
+                </h2>
+                <p className="mt-1 text-xs text-[#A1A1AA] tabular-nums">
+                  {answeredCount} of {pack.totalQuestions} answered
+                  {flaggedSet.size > 0 ? ` · ${flaggedSet.size} flagged` : ''}
+                  {pack.hasAnswers ? ' · Auto-graded on submit' : ' · Saved as ungraded practice'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubmitSheetOpen(false)}
+                aria-label="Cancel submit"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-white/12 text-[#A1A1AA] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-6">
+              <SlideToConfirm
+                onConfirm={handleSubmitConfirmed}
+                successLabel="Paper Submitted"
+                aria-label="Slide to submit past paper"
+              >
+                Slide to Submit Paper
+              </SlideToConfirm>
+            </div>
+
+            <p className="mt-3 text-center text-[11px] text-[#71717A]">
+              Elapsed time will also be logged to your {meta.name} study hours.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

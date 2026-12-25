@@ -1,8 +1,7 @@
-import { ERROR_TAGS, getLatestAttemptMap } from './mcq';
+import { ERROR_TAGS } from './paperPacks';
 import { getColomboDateKey, shiftDateKey } from './time';
 import type {
   ErrorTag,
-  McqAttempt,
   MistakeEntry,
   PastPaperLog,
   StudySession,
@@ -231,30 +230,17 @@ export function buildPaperTrendSeries(
 }
 
 /**
- * Counts error types across both mistakes bank entries and latest MCQ attempts
- * without double-counting MCQ questions that auto-created a linked MistakeEntry.
+ * Counts error types across the subject's mistakes bank entries.
  */
 export function buildErrorTypeBreakdown(
-  attempts: readonly McqAttempt[],
   mistakes: readonly MistakeEntry[],
   subject: SubjectId,
 ): ErrorBreakdownRow[] {
   const counts = new Map<ErrorTag, number>(ERROR_TAGS.map((t) => [t, 0]));
-  const countedQuestionIds = new Set<string>();
 
   for (const m of mistakes) {
     if (m.subject !== subject || !m.errorTag) continue;
     counts.set(m.errorTag, (counts.get(m.errorTag) ?? 0) + 1);
-    if (m.sourceQuestionId) {
-      countedQuestionIds.add(m.sourceQuestionId);
-    }
-  }
-
-  const latest = getLatestAttemptMap(attempts);
-  for (const att of latest.values()) {
-    if (att.subject !== subject || !att.errorTag) continue;
-    if (countedQuestionIds.has(att.questionId)) continue;
-    counts.set(att.errorTag, (counts.get(att.errorTag) ?? 0) + 1);
   }
 
   return ERROR_TAGS.map((tag) => ({

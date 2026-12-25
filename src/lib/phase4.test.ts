@@ -2,13 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAppSettingsUpsertPayload,
-  buildWiwaranaStoragePath,
   extractRemoteAppSettings,
   extractRemoteSpotifyRefreshToken,
-  isSafeStoragePath,
   mergeLocalAndRemoteStore,
   sha256Hex,
 } from './supabase';
+import { isSafePaperPackAssetPath, buildPaperPackStoragePrefix } from './paperPacks';
 import { DEFAULT_APP_SETTINGS, createEmptyStoreState } from './storage';
 import {
   buildWidgetSummaryPayload,
@@ -82,16 +81,15 @@ test('buildWidgetSummaryPayload computes exact Asia/Colombo today breakdown and 
   assert.equal(formatWidgetHoursMinutes(0), '0h 0m');
 });
 
-test('isSafeStoragePath and buildWiwaranaStoragePath enforce safe PDF storage keys', () => {
-  assert.equal(isSafeStoragePath('physics/2024/mechanics-notes.pdf'), true);
-  assert.equal(isSafeStoragePath('../secret.pdf'), false);
-  assert.equal(isSafeStoragePath('/etc/passwd.pdf'), false);
-  assert.equal(isSafeStoragePath('physics/2024/script.js'), false);
+test('isSafePaperPackAssetPath and buildPaperPackStoragePrefix enforce safe image storage keys', () => {
+  assert.equal(isSafePaperPackAssetPath('physics/2024/questions/q01.webp'), true);
+  assert.equal(isSafePaperPackAssetPath('physics/2024/wiwarana/w01.webp'), true);
+  assert.equal(isSafePaperPackAssetPath('biology/2024/wiwarana/w01.webp'), false);
+  assert.equal(isSafePaperPackAssetPath('../secret.webp'), false);
+  assert.equal(isSafePaperPackAssetPath('/etc/passwd.webp'), false);
+  assert.equal(isSafePaperPackAssetPath('physics/2024/script.js'), false);
 
-  assert.equal(
-    buildWiwaranaStoragePath('biology', 2024, 'My Original Bio Wiwarana!'),
-    'biology/2024/my-original-bio-wiwarana.pdf',
-  );
+  assert.equal(buildPaperPackStoragePrefix('biology', 2024), 'biology/2024');
 });
 
 test('mergeLocalAndRemoteStore preserves local progress and cloud records without loss', () => {
@@ -100,7 +98,7 @@ test('mergeLocalAndRemoteStore preserves local progress and cloud records withou
     { id: 't-local', text: 'Local task', completed: false, createdAt: '2026-12-24T01:00:00Z', completedAt: null },
   ];
   local.unit_statuses = {
-    'bio-01': { unitId: 'bio-01', status: 'Solid', notes: 'Local newer', updatedAt: '2026-12-24T05:00:00Z' },
+    'bio-01': { unitId: 'bio-01', status: 'Covered', notes: 'Local newer', updatedAt: '2026-12-24T05:00:00Z' },
   };
   local.pinned_playlists = [
     { id: 'pl-1', name: 'Local Study Mix', playlistId: '37i9dQZF1DX8Uebhn9wzrS', createdAt: '2026-12-24T01:00:00Z' },
@@ -111,13 +109,13 @@ test('mergeLocalAndRemoteStore preserves local progress and cloud records withou
       { id: 't-cloud', text: 'Cloud task', completed: false, createdAt: '2026-12-24T02:00:00Z', completedAt: null },
     ],
     unit_statuses: {
-      'bio-01': { unitId: 'bio-01', status: 'Weak', notes: 'Cloud older', updatedAt: '2026-12-24T03:00:00Z' },
+      'bio-01': { unitId: 'bio-01', status: 'Not Started', notes: 'Cloud older', updatedAt: '2026-12-24T03:00:00Z' },
       'phys-02': { unitId: 'phys-02', status: 'Revising', notes: 'Cloud only', updatedAt: '2026-12-24T04:00:00Z' },
     },
   });
 
   assert.equal(merged.todos.length, 2);
-  assert.equal(merged.unit_statuses['bio-01'].status, 'Solid');
+  assert.equal(merged.unit_statuses['bio-01'].status, 'Covered');
   assert.equal(merged.unit_statuses['phys-02'].status, 'Revising');
   assert.equal(merged.pinned_playlists.length, 1);
 });
