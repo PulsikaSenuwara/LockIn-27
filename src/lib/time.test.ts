@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_EXAM_DATE,
+  PERMANENT_EXAM_DATE,
   buildDailyWorkedSeries,
   formatMinutesHuman,
   formatTimerClock,
@@ -26,9 +28,11 @@ test('getColomboDateKey shifts UTC timestamps by +05:30 accurately', () => {
   assert.equal(stamp.includes('24'), true);
 });
 
-test('getDaysUntilExam computes exact remaining days and clamps past dates to 0', () => {
+test('getDaysUntilExam computes exact remaining days to permanent August 3, 2027 date and clamps past dates to 0', () => {
+  assert.equal(PERMANENT_EXAM_DATE, '2027-08-03');
+  assert.equal(DEFAULT_EXAM_DATE, '2027-08-03');
   const now = new Date('2027-08-01T06:00:00Z'); // 2027-08-01 11:30 LKT
-  assert.equal(getDaysUntilExam('2027-08-09', now), 8);
+  assert.equal(getDaysUntilExam(PERMANENT_EXAM_DATE, now), 2);
   assert.equal(getDaysUntilExam('2027-08-01', now), 0);
   assert.equal(getDaysUntilExam('2026-01-01', now), 0);
 });

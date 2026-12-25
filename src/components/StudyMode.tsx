@@ -316,6 +316,7 @@ export function StudyMode({
         startedAt: startedAtRef.current,
         endedAt: now.toISOString(),
         dateKey: getColomboDateKey(now),
+        source: 'study',
       };
       onFinishSession(session, sourceEl);
     },

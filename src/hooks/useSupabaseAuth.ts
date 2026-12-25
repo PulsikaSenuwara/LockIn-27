@@ -17,15 +17,44 @@ import {
   widgetBridge,
 } from '../lib/widgetBridge';
 
+import {
+  extractUserDisplayName,
+  normalizeDisplayName,
+  validateDisplayName,
+} from '../lib/authValidation';
+
+const LOCAL_DISPLAY_NAME_KEY = 'lockin27_v1_local_display_name';
+
+function readLocalDisplayName(): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return normalizeDisplayName(window.localStorage.getItem(LOCAL_DISPLAY_NAME_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalDisplayName(name: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(LOCAL_DISPLAY_NAME_KEY, name);
+  } catch {
+    // ignore storage quota / private mode failures
+  }
+}
+
 export interface SupabaseUserInfo {
   id: string;
   email: string;
+  displayName: string | null;
 }
 
 export interface UseSupabaseAuthResult {
   configured: boolean;
   loading: boolean;
   user: SupabaseUserInfo | null;
+  /** Resolved display name (auth user_metadata when signed in; local fallback when offline/signed out). */
+  displayName: string | null;
   isAdmin: boolean;
   isNativeWidgetHost: boolean;
   widgetConnected: boolean;
@@ -34,9 +63,13 @@ export interface UseSupabaseAuthResult {
   signUp: (
     email: string,
     password: string,
+    displayName: string,
   ) => Promise<
     { ok: true; needsEmailConfirmation: boolean } | { ok: false; error: string }
   >;
+  updateDisplayName: (
+    rawName: string,
+  ) => Promise<{ ok: true; displayName: string } | { ok: false; error: string }>;
   resetPassword: (email: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   signOut: () => Promise<void>;
   refreshAndroidWidget: () => Promise<boolean>;
@@ -50,6 +83,9 @@ export function useSupabaseAuth(
   const isNativeWidgetHost = isNativeCapacitorPlatform();
   const [loading, setLoading] = useState<boolean>(configured);
   const [user, setUser] = useState<SupabaseUserInfo | null>(null);
+  const [localDisplayName, setLocalDisplayName] = useState<string | null>(() =>
+    readLocalDisplayName(),
+  );
   const [isAdmin, setIsAdmin] = useState(false);
   const [widgetConnected, setWidgetConnected] = useState(false);
   const [widgetSyncing, setWidgetSyncing] = useState(false);
@@ -128,7 +164,13 @@ export function useSupabaseAuth(
       if (!active) return;
       const sessionUser = data.session?.user;
       const mapped = sessionUser
-        ? { id: sessionUser.id, email: sessionUser.email ?? 'Member' }
+        ? {
+            id: sessionUser.id,
+            email: sessionUser.email ?? 'Member',
+            displayName: extractUserDisplayName(
+              sessionUser.user_metadata as Record<string, unknown> | undefined,
+            ),
+          }
         : null;
       setUser(mapped);
       setLoading(false);
@@ -139,7 +181,13 @@ export function useSupabaseAuth(
       if (!active) return;
       const sessionUser = session?.user;
       const mapped = sessionUser
-        ? { id: sessionUser.id, email: sessionUser.email ?? 'Member' }
+        ? {
+            id: sessionUser.id,
+            email: sessionUser.email ?? 'Member',
+            displayName: extractUserDisplayName(
+              sessionUser.user_metadata as Record<string, unknown> | undefined,
+            ),
+          }
         : null;
       setUser(mapped);
       setLoading(false);
@@ -185,9 +233,12 @@ export function useSupabaseAuth(
     async (
       email: string,
       password: string,
+      displayName: string,
     ): Promise<
       { ok: true; needsEmailConfirmation: boolean } | { ok: false; error: string }
     > => {
+      const nameCheck = validateDisplayName(displayName);
+      if (!nameCheck.valid) return { ok: false, error: nameCheck.error };
       const client = getSupabaseClient();
       if (!client) return { ok: false, error: 'Supabase is not configured.' };
       const { data, error } = await client.auth.signUp({
@@ -195,12 +246,59 @@ export function useSupabaseAuth(
         password,
         options: {
           emailRedirectTo: typeof window !== 'undefined' ? `${window.location.origin}/` : undefined,
+          data: {
+            display_name: nameCheck.name,
+            full_name: nameCheck.name,
+          },
         },
       });
       if (error) return { ok: false, error: error.message };
+      if (data.session?.user) {
+        const sessionUser = data.session.user;
+        setUser({
+          id: sessionUser.id,
+          email: sessionUser.email ?? email.trim(),
+          displayName:
+            extractUserDisplayName(
+              sessionUser.user_metadata as Record<string, unknown> | undefined,
+            ) ?? nameCheck.name,
+        });
+      }
       return { ok: true, needsEmailConfirmation: !data.session };
     },
     [],
+  );
+
+  const updateDisplayName = useCallback(
+    async (
+      rawName: string,
+    ): Promise<{ ok: true; displayName: string } | { ok: false; error: string }> => {
+      const check = validateDisplayName(rawName);
+      if (!check.valid) return { ok: false, error: check.error };
+
+      const client = getSupabaseClient();
+      if (client && user) {
+        const { data, error } = await client.auth.updateUser({
+          data: {
+            display_name: check.name,
+            full_name: check.name,
+          },
+        });
+        if (error) return { ok: false, error: error.message };
+        const nextName =
+          extractUserDisplayName(
+            data.user?.user_metadata as Record<string, unknown> | undefined,
+          ) ?? check.name;
+        setUser((prev) => (prev ? { ...prev, displayName: nextName } : prev));
+        return { ok: true, displayName: nextName };
+      }
+
+      // Signed-out / local-only preview fallback
+      writeLocalDisplayName(check.name);
+      setLocalDisplayName(check.name);
+      return { ok: true, displayName: check.name };
+    },
+    [user],
   );
 
   const resetPassword = useCallback(
@@ -262,16 +360,21 @@ export function useSupabaseAuth(
     }
   }, [isNativeWidgetHost, user]);
 
+  // When signed in, strictly reflect auth user_metadata (never leak an offline name into an older account).
+  const displayName = user ? user.displayName : localDisplayName;
+
   return {
     configured,
     loading,
     user,
+    displayName,
     isAdmin,
     isNativeWidgetHost,
     widgetConnected,
     widgetSyncing,
     signIn,
     signUp,
+    updateDisplayName,
     resetPassword,
     signOut,
     refreshAndroidWidget,

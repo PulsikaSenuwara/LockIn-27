@@ -24,6 +24,12 @@ import {
   sanitizeAnswersMap,
 } from './paperPacks';
 import { hydrateStoreState, sanitizeHomeCardOrder } from './storage';
+import {
+  resolveStudySessionSource,
+  sanitizeStudySessionSource,
+} from './studySessionsLog';
+import { DEFAULT_EXAM_DATE } from './time';
+import { sanitizeSubtopicProgress } from './syllabusProgress';
 
 export interface WidgetTokenSummary {
   id: string;
@@ -224,10 +230,7 @@ export function extractRemoteAppSettings(
       ? (sRow.topic_medium as AppSettings['topicMedium'])
       : fallback.topicMedium,
     hasSelectedMedium: hasRemoteMedium || fallback.hasSelectedMedium,
-    examDate:
-      typeof sRow.exam_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(sRow.exam_date)
-        ? sRow.exam_date
-        : fallback.examDate,
+    examDate: DEFAULT_EXAM_DATE,
     cursorShip:
       typeof sRow.cursor_ship === 'boolean' ? sRow.cursor_ship : fallback.cursorShip,
     mcqInvertImages:
@@ -252,7 +255,7 @@ export function buildAppSettingsUpsertPayload(
   const base: Record<string, unknown> = {
     user_id: userId,
     topic_medium: settings.hasSelectedMedium ? settings.topicMedium : null,
-    exam_date: settings.examDate,
+    exam_date: DEFAULT_EXAM_DATE,
     bg_mode: 'galaxy',
     sweep_tint: 'monochrome',
     cursor_ship: settings.cursorShip,
@@ -414,17 +417,9 @@ export async function syncAndMigrateStoreWithSupabase(
       client.from('app_settings').select('*').eq('user_id', userId).maybeSingle(),
     ]);
 
-    const remoteSessions: StudySession[] = (sessionsRes.data ?? []).map((r) => ({
-      id: String(r.id),
-      subject: r.subject,
-      unitId: r.unit_id ?? null,
-      preset: r.preset ?? 'stopwatch',
-      intention: r.intention ?? '',
-      durationSeconds: Number(r.duration_seconds) || 0,
-      startedAt: r.started_at,
-      endedAt: r.ended_at,
-      dateKey: r.date_key,
-    }));
+    const remoteSessions: StudySession[] = (sessionsRes.data ?? []).map((r) =>
+      mapRemoteStudySessionRow(r as Record<string, unknown>),
+    );
 
     const remoteTodos: TodoItem[] = (todosRes.data ?? []).map((r) => ({
       id: String(r.id),
@@ -437,10 +432,18 @@ export async function syncAndMigrateStoreWithSupabase(
     const remoteUnits: Record<string, UnitProgressRecord> = {};
     for (const r of unitsRes.data ?? []) {
       const uid = String(r.unit_id);
+      const hasRemoteSubtopics =
+        r.subtopic_progress !== undefined &&
+        r.subtopic_progress !== null &&
+        typeof r.subtopic_progress === 'object' &&
+        !Array.isArray(r.subtopic_progress);
       remoteUnits[uid] = {
         unitId: uid,
         status: normalizeUnitStatus(r.status),
         notes: r.notes ?? '',
+        ...(hasRemoteSubtopics
+          ? { subtopicProgress: sanitizeSubtopicProgress(r.subtopic_progress) }
+          : {}),
         updatedAt: r.updated_at,
       };
     }
@@ -547,23 +550,7 @@ export async function pushPrivateStoreToSupabase(
     );
 
     if (state.study_sessions.length > 0) {
-      tasks.push(
-        client.from('study_sessions').upsert(
-          state.study_sessions.map((s) => ({
-            id: s.id,
-            user_id: userId,
-            subject: s.subject,
-            unit_id: s.unitId,
-            preset: s.preset,
-            intention: s.intention,
-            duration_seconds: s.durationSeconds,
-            started_at: s.startedAt,
-            ended_at: s.endedAt,
-            date_key: s.dateKey,
-          })),
-          { onConflict: 'id' },
-        ),
-      );
+      tasks.push(upsertStudySessionsBatch(client, userId, state.study_sessions));
     }
 
     if (state.todos.length > 0) {
@@ -584,18 +571,7 @@ export async function pushPrivateStoreToSupabase(
 
     const unitRows = Object.values(state.unit_statuses);
     if (unitRows.length > 0) {
-      tasks.push(
-        client.from('unit_statuses').upsert(
-          unitRows.map((u) => ({
-            user_id: userId,
-            unit_id: u.unitId,
-            status: normalizeUnitStatus(u.status),
-            notes: u.notes,
-            updated_at: u.updatedAt,
-          })),
-          { onConflict: 'user_id,unit_id' },
-        ),
-      );
+      tasks.push(upsertUnitStatusesBatch(client, userId, unitRows));
     }
 
     if (state.paper_attempts.length > 0) {
@@ -695,6 +671,189 @@ export async function deleteRemoteRow(table: string, id: string): Promise<void> 
   } catch {
     // Ignore transient offline delete errors
   }
+}
+
+function mapRemoteStudySessionRow(r: Record<string, unknown>): StudySession {
+  const explicitSource = sanitizeStudySessionSource(r.source);
+  return {
+    id: String(r.id),
+    subject: r.subject as SubjectId,
+    unitId: typeof r.unit_id === 'string' && r.unit_id ? r.unit_id : null,
+    preset: (typeof r.preset === 'string' ? r.preset : 'stopwatch') as StudySession['preset'],
+    intention: typeof r.intention === 'string' ? r.intention : '',
+    durationSeconds: Number(r.duration_seconds) || 0,
+    startedAt: String(r.started_at ?? ''),
+    endedAt: String(r.ended_at ?? ''),
+    dateKey: String(r.date_key ?? ''),
+    ...(explicitSource ? { source: explicitSource } : {}),
+  };
+}
+
+function buildStudySessionRow(
+  userId: string,
+  s: StudySession,
+  includeSource: boolean,
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    id: s.id,
+    user_id: userId,
+    subject: s.subject,
+    unit_id: s.unitId,
+    preset: s.preset,
+    intention: s.intention,
+    duration_seconds: Math.max(0, Math.round(s.durationSeconds)),
+    started_at: s.startedAt,
+    ended_at: s.endedAt,
+    date_key: s.dateKey,
+  };
+  if (includeSource) {
+    base.source = resolveStudySessionSource(s);
+  }
+  return base;
+}
+
+async function upsertStudySessionsBatch(
+  client: SupabaseClient,
+  userId: string,
+  sessions: readonly StudySession[],
+): Promise<{ ok: boolean; error?: string }> {
+  if (sessions.length === 0) return { ok: true };
+  try {
+    const withSource = sessions.map((s) => buildStudySessionRow(userId, s, true));
+    const { error } = await client
+      .from('study_sessions')
+      .upsert(withSource, { onConflict: 'id' });
+    if (!error) return { ok: true };
+
+    const errText = `${error.code ?? ''} ${error.message ?? ''}`.toLowerCase();
+    const isMissingSourceColumn =
+      errText.includes('pgrst204') ||
+      errText.includes('42703') ||
+      errText.includes('source') ||
+      errText.includes('column');
+
+    if (isMissingSourceColumn) {
+      const legacyRows = sessions.map((s) => buildStudySessionRow(userId, s, false));
+      const retry = await client
+        .from('study_sessions')
+        .upsert(legacyRows, { onConflict: 'id' });
+      if (!retry.error) return { ok: true };
+      return { ok: false, error: retry.error.message };
+    }
+    return { ok: false, error: error.message };
+  } catch {
+    return { ok: false, error: 'Network error while syncing study sessions.' };
+  }
+}
+
+export async function fetchUserStudySessions(
+  userId: string,
+): Promise<{ sessions: StudySession[]; ok: boolean }> {
+  const client = getSupabaseClient();
+  if (!client || !userId) return { sessions: [], ok: false };
+  try {
+    const { data, error } = await client
+      .from('study_sessions')
+      .select('*')
+      .eq('user_id', userId)
+      .order('ended_at', { ascending: false });
+    if (error || !data) return { sessions: [], ok: false };
+    return {
+      ok: true,
+      sessions: data.map((r) => mapRemoteStudySessionRow(r as Record<string, unknown>)),
+    };
+  } catch {
+    return { sessions: [], ok: false };
+  }
+}
+
+export async function upsertStudySessionToSupabase(
+  userId: string,
+  session: StudySession,
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client || !userId) return { ok: false };
+  return upsertStudySessionsBatch(client, userId, [session]);
+}
+
+export async function deleteStudySessionFromSupabase(
+  userId: string,
+  sessionId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client || !userId || !sessionId) return { ok: false };
+  try {
+    const { error } = await client
+      .from('study_sessions')
+      .delete()
+      .eq('id', sessionId)
+      .eq('user_id', userId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Network error while deleting study session.' };
+  }
+}
+
+function buildUnitStatusRow(
+  userId: string,
+  u: UnitProgressRecord,
+  includeSubtopics: boolean,
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    user_id: userId,
+    unit_id: u.unitId,
+    status: normalizeUnitStatus(u.status),
+    notes: u.notes,
+    updated_at: u.updatedAt,
+  };
+  if (includeSubtopics) {
+    base.subtopic_progress = sanitizeSubtopicProgress(u.subtopicProgress);
+  }
+  return base;
+}
+
+async function upsertUnitStatusesBatch(
+  client: SupabaseClient,
+  userId: string,
+  records: readonly UnitProgressRecord[],
+): Promise<{ ok: boolean; error?: string }> {
+  if (records.length === 0) return { ok: true };
+  try {
+    const withSubtopics = records.map((u) => buildUnitStatusRow(userId, u, true));
+    const { error } = await client
+      .from('unit_statuses')
+      .upsert(withSubtopics, { onConflict: 'user_id,unit_id' });
+    if (!error) return { ok: true };
+
+    const errText = `${error.code ?? ''} ${error.message ?? ''}`.toLowerCase();
+    const isMissingColumn =
+      errText.includes('pgrst204') ||
+      errText.includes('42703') ||
+      errText.includes('subtopic_progress') ||
+      errText.includes('column');
+
+    if (isMissingColumn) {
+      const legacyRows = records.map((u) => buildUnitStatusRow(userId, u, false));
+      const retry = await client
+        .from('unit_statuses')
+        .upsert(legacyRows, { onConflict: 'user_id,unit_id' });
+      if (!retry.error) return { ok: true };
+      return { ok: false, error: retry.error.message };
+    }
+    return { ok: false, error: error.message };
+  } catch {
+    return { ok: false, error: 'Network error while syncing syllabus progress.' };
+  }
+}
+
+export async function upsertUnitStatusToSupabase(
+  userId: string,
+  record: UnitProgressRecord,
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client || !userId) return { ok: false };
+  return upsertUnitStatusesBatch(client, userId, [record]);
 }
 
 // ============================================================================

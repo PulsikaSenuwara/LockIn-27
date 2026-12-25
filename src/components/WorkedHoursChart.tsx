@@ -12,9 +12,10 @@ type WindowOption = '7' | '14' | '30';
 
 interface WorkedHoursChartProps {
   sessions: readonly StudySession[];
+  onOpenHistory?: () => void;
 }
 
-export function WorkedHoursChart({ sessions }: WorkedHoursChartProps) {
+export function WorkedHoursChart({ sessions, onOpenHistory }: WorkedHoursChartProps) {
   const [windowKey, setWindowKey] = useState<WindowOption>('7');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
@@ -95,7 +96,17 @@ export function WorkedHoursChart({ sessions }: WorkedHoursChartProps) {
           </div>
         </div>
 
-        <div className="shrink-0">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {onOpenHistory && (
+            <button
+              type="button"
+              data-testid="worked-hours-history-btn"
+              onClick={onOpenHistory}
+              className="inline-flex h-8 items-center justify-center rounded-full border border-white/12 bg-white/[0.04] px-3 text-[11px] font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/24 hover:bg-white/[0.09] hover:text-white whitespace-nowrap"
+            >
+              History / Manage
+            </button>
+          )}
           <MonochromeTabs
             aria-label="Worked hours window"
             value={windowKey}

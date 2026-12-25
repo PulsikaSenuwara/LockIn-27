@@ -70,6 +70,8 @@ test('buildWidgetSummaryPayload computes exact Asia/Colombo today breakdown and 
     ],
   });
 
+  // 2026-12-25 to 2027-08-03 is 221 days (ignores legacy 2027-08-09 input)
+  assert.equal(payload.daysLeft, 221);
   assert.equal(payload.todayTotalMinutes, 135);
   assert.equal(payload.todayTotalFormatted, '2h 15m');
   assert.equal(payload.nextTodo, 'Revise Chemistry Unit 08');
@@ -284,7 +286,8 @@ test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_m
   assert.ok(remote);
   assert.equal(remote.topicMedium, 'si');
   assert.equal(remote.hasSelectedMedium, true);
-  assert.equal(remote.examDate, '2027-08-12');
+  // Remote legacy exam_date must be overridden to permanent August 3, 2027
+  assert.equal(remote.examDate, '2027-08-03');
   assert.equal(remote.cursorShip, true);
   assert.deepEqual(remote.homeCards, {
     countdown: false,
@@ -311,6 +314,7 @@ test('extractRemoteAppSettings and buildAppSettingsUpsertPayload persist topic_m
   );
   assert.equal(fullPayload.user_id, 'user-1');
   assert.equal(fullPayload.topic_medium, 'si');
+  assert.equal(fullPayload.exam_date, '2027-08-03');
   assert.equal(fullPayload.bg_mode, 'galaxy');
   assert.equal(fullPayload.sweep_tint, 'monochrome');
   assert.equal(fullPayload.spotify_auto_sync, true);

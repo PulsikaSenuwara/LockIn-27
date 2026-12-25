@@ -1,7 +1,9 @@
 import type { StudySession, SubjectId } from '../types/lockin';
 
 export const COLOMBO_TZ = 'Asia/Colombo';
-export const DEFAULT_EXAM_DATE = '2027-08-09';
+export const PERMANENT_EXAM_DATE = '2027-08-03';
+export const PERMANENT_EXAM_DATE_LABEL = 'August 3, 2027';
+export const DEFAULT_EXAM_DATE = PERMANENT_EXAM_DATE;
 
 const COLOMBO_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;

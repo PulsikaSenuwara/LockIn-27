@@ -61,6 +61,13 @@ export interface SpotifyPlaybackState {
   volumePercent: number | null;
 }
 
+export interface SyllabusSubtopic {
+  id: string;
+  order: number;
+  title_si: string;
+  title_en: string;
+}
+
 export interface SyllabusUnit {
   id: string;
   subject: SubjectId;
@@ -68,14 +75,18 @@ export interface SyllabusUnit {
   title_si: string;
   title_en: string;
   defaultStatus: UnitStatus;
+  subtopics: readonly SyllabusSubtopic[];
 }
 
 export interface UnitProgressRecord {
   unitId: string;
   status: UnitStatus;
   notes: string;
+  subtopicProgress?: Record<string, boolean>;
   updatedAt: string;
 }
+
+export type StudySessionSource = 'study' | 'mcq' | 'manual';
 
 export interface StudySession {
   id: string;
@@ -88,6 +99,8 @@ export interface StudySession {
   endedAt: string;
   /** YYYY-MM-DD in Asia/Colombo (+05:30) */
   dateKey: string;
+  /** Session origin: Study Mode, MCQ Mode, or Manual entry (optional for legacy rows) */
+  source?: StudySessionSource;
 }
 
 export interface TodoItem {
@@ -195,7 +208,7 @@ export interface HomeCardsConfig {
 export interface AppSettings {
   topicMedium: TopicMedium;
   hasSelectedMedium: boolean;
-  /** YYYY-MM-DD, defaults to 2027-08-09 */
+  /** YYYY-MM-DD, permanently locked to 2027-08-03 (August 3, 2027) */
   examDate: string;
   ambientPreset: AmbientPresetId;
   ambientVolume: number;

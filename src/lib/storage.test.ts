@@ -117,7 +117,7 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
 
   assert.equal(clean.topicMedium, 'en');
   assert.equal(clean.hasSelectedMedium, false);
-  assert.equal(clean.examDate, DEFAULT_APP_SETTINGS.examDate);
+  assert.equal(clean.examDate, '2027-08-03');
   assert.equal(clean.ambientPreset, 'off');
   assert.equal(clean.ambientVolume, 1);
   assert.equal(clean.cursorShip, false);
@@ -125,6 +125,10 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
   assert.equal('sweepTint' in clean, false);
   assert.equal('bgMode' in clean, false);
   assert.deepEqual(clean.homeCardOrder, ['analytics', 'todos']);
+
+  // Any previously saved custom examDate must be overridden to August 3, 2027
+  const overridden = sanitizeAppSettings({ examDate: '2027-11-20' });
+  assert.equal(overridden.examDate, '2027-08-03');
 });
 
 test('parseAndValidateBackupJson safely hydrates v1 backup payloads and v4 paper_attempts', () => {
@@ -160,6 +164,7 @@ test('parseAndValidateBackupJson safely hydrates v1 backup payloads and v4 paper
   assert.equal(parsed.valid, true);
   if (parsed.valid) {
     assert.equal(parsed.state.past_paper_logs[0].dateKey, '2026-12-01');
+    assert.equal(parsed.state.app_settings.examDate, '2027-08-03');
     assert.deepEqual(parsed.state.resources, []);
     assert.deepEqual(parsed.state.paper_attempts, []);
     assert.deepEqual(parsed.state.pinned_playlists, []);

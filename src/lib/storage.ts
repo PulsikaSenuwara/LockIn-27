@@ -15,6 +15,7 @@ import type {
   ResourceLink,
   StudyPresetId,
   StudySession,
+  StudySessionSource,
   SubjectId,
   TodoItem,
   TopicMedium,
@@ -23,6 +24,7 @@ import type {
 import { normalizeUnitStatus } from '../data/syllabus';
 import { DEFAULT_EXAM_DATE, getColomboDateKey } from './time';
 import { sanitizeAnswersMap, validateBackupPayload } from './paperPacks';
+import { sanitizeSubtopicProgress } from './syllabusProgress';
 
 const STORAGE_PREFIX = 'lockin27:v1:';
 
@@ -74,6 +76,7 @@ const VALID_STUDY_PRESETS = new Set<StudyPresetId>([
   'mcq2h',
   'essay3h',
 ]);
+const VALID_SESSION_SOURCES = new Set<StudySessionSource>(['study', 'mcq', 'manual']);
 const VALID_HOME_CARD_SECTIONS = new Set<HomeCardSectionId>(DEFAULT_HOME_CARD_ORDER);
 const VALID_ERROR_TAGS = new Set<ErrorTag>([
   'Concept Gap',
@@ -156,10 +159,8 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
     typeof rec.hasSelectedMedium === 'boolean'
       ? rec.hasSelectedMedium
       : DEFAULT_APP_SETTINGS.hasSelectedMedium;
-  const examDate =
-    typeof rec.examDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.examDate)
-      ? rec.examDate
-      : DEFAULT_APP_SETTINGS.examDate;
+  // Exam date is permanently locked to August 3, 2027 (ignore any legacy saved value).
+  const examDate = DEFAULT_EXAM_DATE;
   const ambientPreset: AmbientPresetId = VALID_AMBIENT.has(rec.ambientPreset as AmbientPresetId)
     ? (rec.ambientPreset as AmbientPresetId)
     : DEFAULT_APP_SETTINGS.ambientPreset;
@@ -237,6 +238,11 @@ function sanitizeStudySessions(raw: unknown): StudySession[] {
     const preset: StudyPresetId = VALID_STUDY_PRESETS.has(item.preset as StudyPresetId)
       ? (item.preset as StudyPresetId)
       : 'stopwatch';
+    const source: StudySessionSource | undefined = VALID_SESSION_SOURCES.has(
+      item.source as StudySessionSource,
+    )
+      ? (item.source as StudySessionSource)
+      : undefined;
     out.push({
       id: asIsoString(item.id, `sess-migrated-${i}`),
       subject,
@@ -247,6 +253,7 @@ function sanitizeStudySessions(raw: unknown): StudySession[] {
       endedAt,
       durationSeconds: Number.isFinite(duration) && duration >= 0 ? duration : 0,
       dateKey: asDateKey(item.dateKey, endedAt),
+      ...(source ? { source } : {}),
     });
   }
   return out;
@@ -278,10 +285,16 @@ function sanitizeUnitStatuses(raw: unknown): Record<string, UnitProgressRecord> 
   const out: Record<string, UnitProgressRecord> = {};
   for (const [unitId, value] of Object.entries(raw)) {
     if (!isRecord(value)) continue;
+    const hasSubtopicMap =
+      value.subtopicProgress !== undefined &&
+      isRecord(value.subtopicProgress);
     out[unitId] = {
       unitId: typeof value.unitId === 'string' && value.unitId ? value.unitId : unitId,
       status: normalizeUnitStatus(value.status),
       notes: typeof value.notes === 'string' ? value.notes : '',
+      ...(hasSubtopicMap
+        ? { subtopicProgress: sanitizeSubtopicProgress(value.subtopicProgress) }
+        : {}),
       updatedAt: asIsoString(value.updatedAt, nowIso),
     };
   }

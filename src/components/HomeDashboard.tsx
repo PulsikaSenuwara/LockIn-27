@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowUpRight, Music2, Settings, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowUpRight, Music2, Settings, X } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import { WorkedHoursChart } from './WorkedHoursChart';
 import { ConsistencyHeatmapCard } from './ConsistencyHeatmapCard';
@@ -19,14 +19,16 @@ import type {
   SubjectId,
   TodoItem,
 } from '../types/lockin';
+import { formatDashboardGreeting } from '../lib/authValidation';
 import {
+  PERMANENT_EXAM_DATE,
   formatMinutesHuman,
   getColomboDisplayStamp,
   getDaysUntilExam,
 } from '../lib/time';
 
 interface HomeDashboardProps {
-  examDate: string;
+  displayName: string | null;
   homeCards: HomeCardsConfig;
   homeCardOrder: readonly HomeCardSectionId[];
   sessions: readonly StudySession[];
@@ -38,12 +40,12 @@ interface HomeDashboardProps {
   onToggleTodo: (id: string) => void;
   onDeleteTodo: (id: string) => void;
   onOpenSubject: (subject: SubjectId, sourceEl: Element | null) => void;
+  onOpenSessionLog: () => void;
   onOpenSettings: () => void;
-  onOpenCustomize: () => void;
 }
 
 export function HomeDashboard({
-  examDate,
+  displayName,
   homeCards,
   homeCardOrder,
   sessions,
@@ -55,13 +57,13 @@ export function HomeDashboard({
   onToggleTodo,
   onDeleteTodo,
   onOpenSubject,
+  onOpenSessionLog,
   onOpenSettings,
-  onOpenCustomize,
 }: HomeDashboardProps) {
   const [spotifyBannerDismissed, setSpotifyBannerDismissed] = useState<boolean>(() =>
     loadSpotifyBannerDismissed(),
   );
-  const daysLeft = getDaysUntilExam(examDate);
+  const daysLeft = getDaysUntilExam(PERMANENT_EXAM_DATE);
   const colomboStamp = getColomboDisplayStamp();
   const showSpotifyBanner = shouldShowSpotifyConnectBanner(spotifyTier, spotifyBannerDismissed);
 
@@ -99,7 +101,7 @@ export function HomeDashboard({
               data-testid="home-worked-hours-slot"
               className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
             >
-              <WorkedHoursChart sessions={sessions} />
+              <WorkedHoursChart sessions={sessions} onOpenHistory={onOpenSessionLog} />
             </div>
           )}
           {showHeatmap && (
@@ -134,7 +136,7 @@ export function HomeDashboard({
 
   return (
     <main className="relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-5 pb-14 pt-5 sm:px-8 sm:pt-6">
-      {/* Quiet top bar: LockIn 27 wordmark on left, Customize icon + Settings gear on right */}
+      {/* Quiet top bar: LockIn 27 wordmark on left, single Settings gear on right */}
       <header className="flex items-center justify-between gap-4">
         <div className="flex items-baseline gap-3">
           <span className="text-sm font-bold tracking-[-0.02em] text-white whitespace-nowrap shrink-0">
@@ -148,27 +150,15 @@ export function HomeDashboard({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenCustomize}
-            aria-label="Customize Home Dashboard Cards"
-            title="Customize Home Dashboard Cards"
-            className="obsidian-glass-interactive inline-flex h-10 w-10 items-center justify-center rounded-full text-[#A1A1AA] hover:text-white"
-          >
-            <SlidersHorizontal className="h-[16px] w-[16px]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            aria-label="Open Settings"
-            title="Settings"
-            className="obsidian-glass-interactive inline-flex h-10 w-10 items-center justify-center rounded-full text-[#A1A1AA] hover:text-white"
-          >
-            <Settings className="h-[17px] w-[17px]" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="Open Settings"
+          title="Settings"
+          className="obsidian-glass-interactive inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#A1A1AA] hover:text-white"
+        >
+          <Settings className="h-[17px] w-[17px]" />
+        </button>
       </header>
 
       {/* Subtle dismissible Connect Spotify banner (only when disconnected & not dismissed) */}
@@ -206,29 +196,36 @@ export function HomeDashboard({
         </div>
       )}
 
-      {/* 1. Pinned at very top: Bare 2027 A/L Exam Countdown (compact scale for single-screen fit) */}
-      {showCountdown && (
-        <section
-          aria-label="2027 A/L Exam Countdown"
-          data-testid="home-countdown-pinned"
-          className="mt-3 flex flex-col items-center justify-center py-2 text-center sm:mt-4 sm:py-3"
+      {/* 1. Pinned at very top: Minimal Greeting + Bare 2027 A/L Exam Countdown (compact scale for single-screen fit) */}
+      <section
+        aria-label="2027 A/L Exam Countdown"
+        data-testid="home-countdown-pinned"
+        className="mt-3 flex flex-col items-center justify-center py-2 text-center sm:mt-4 sm:py-2.5"
+      >
+        <p
+          data-testid="home-greeting"
+          className="text-sm font-medium tracking-[-0.01em] text-[#D4D4D8] sm:text-base"
         >
-          <p className="text-[11px] font-medium tracking-[0.2em] text-[#A1A1AA] uppercase">
-            2027 G.C.E. A/L Countdown
-          </p>
-          <div className="mt-1.5 flex items-baseline justify-center gap-2.5 sm:gap-3">
-            <RollingNumber
-              value={daysLeft}
-              ariaLabel={`${daysLeft} days until 2027 A/L exam`}
-              className="text-5xl font-extrabold leading-none tracking-[-0.04em] text-white sm:text-6xl"
-            />
-            <span className="text-base font-medium tracking-tight text-[#A1A1AA] sm:text-xl">
-              days
-            </span>
-          </div>
-          <p className="mt-1.5 text-xs text-[#52525B] tabular-nums">Target {examDate}</p>
-        </section>
-      )}
+          {formatDashboardGreeting(displayName)}
+        </p>
+        {showCountdown && (
+          <>
+            <p className="mt-2 text-[11px] font-medium tracking-[0.2em] text-[#A1A1AA] uppercase">
+              2027 G.C.E. A/L Countdown
+            </p>
+            <div className="mt-1.5 flex items-baseline justify-center gap-2.5 sm:gap-3">
+              <RollingNumber
+                value={daysLeft}
+                ariaLabel={`${daysLeft} days until 2027 A/L exam`}
+                className="text-5xl font-extrabold leading-none tracking-[-0.04em] text-white sm:text-6xl"
+              />
+              <span className="text-base font-medium tracking-tight text-[#A1A1AA] sm:text-xl">
+                days
+              </span>
+            </div>
+          </>
+        )}
+      </section>
 
       {/* 2. Pinned directly below Countdown: Three Big Subject Buttons — Biology · Chemistry · Physics */}
       <section

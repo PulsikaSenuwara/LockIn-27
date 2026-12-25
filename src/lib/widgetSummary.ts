@@ -63,10 +63,8 @@ export function buildWidgetSummaryPayload(input: {
 }): WidgetSummaryResponse {
   const now = input.now ?? new Date();
   const todayColombo = getColomboDateKey(now);
-  const examDate =
-    typeof input.examDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.examDate)
-      ? input.examDate
-      : DEFAULT_EXAM_DATE;
+  // Exam date is permanently locked to August 3, 2027.
+  const examDate = DEFAULT_EXAM_DATE;
 
   const secondsBySubject: Record<SubjectId, number> = {
     biology: 0,

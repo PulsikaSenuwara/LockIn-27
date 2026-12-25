@@ -33,7 +33,7 @@ create policy "app_admins_select_self"
 create table if not exists public.app_settings (
   user_id uuid primary key references auth.users(id) on delete cascade,
   topic_medium text check (topic_medium in ('en', 'si')),
-  exam_date date not null default date '2027-08-09',
+  exam_date date not null default date '2027-08-03',
   bg_mode text not null default 'galaxy' check (bg_mode in ('fluid', 'galaxy')),
   sweep_tint text not null default 'monochrome' check (sweep_tint in ('monochrome', 'blue')),
   cursor_ship boolean not null default false,
@@ -83,11 +83,18 @@ create table if not exists public.study_sessions (
   started_at timestamptz not null,
   ended_at timestamptz not null,
   date_key text not null,
+  source text not null default 'study' check (source in ('study', 'mcq', 'manual')),
   created_at timestamptz not null default now()
 );
 
+alter table public.study_sessions
+  add column if not exists source text not null default 'study';
+
 create index if not exists idx_study_sessions_user_date
   on public.study_sessions (user_id, date_key);
+
+create index if not exists idx_study_sessions_user_ended
+  on public.study_sessions (user_id, ended_at desc);
 
 alter table public.study_sessions enable row level security;
 grant select, insert, update, delete on public.study_sessions to authenticated;
@@ -128,9 +135,13 @@ create table if not exists public.unit_statuses (
   unit_id text not null,
   status text not null check (status in ('Not Started', 'Revising', 'Covered')),
   notes text not null default '',
+  subtopic_progress jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now(),
   primary key (user_id, unit_id)
 );
+
+alter table public.unit_statuses
+  add column if not exists subtopic_progress jsonb not null default '{}'::jsonb;
 
 alter table public.unit_statuses enable row level security;
 grant select, insert, update, delete on public.unit_statuses to authenticated;

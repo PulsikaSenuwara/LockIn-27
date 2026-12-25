@@ -14,6 +14,7 @@ interface MonochromeTabsProps<T extends string> {
   'aria-label': string;
   className?: string;
   size?: 'sm' | 'md';
+  fitMobile?: boolean;
 }
 
 /**
@@ -27,6 +28,7 @@ export function MonochromeTabs<T extends string>({
   'aria-label': ariaLabel,
   className = '',
   size = 'sm',
+  fitMobile = false,
 }: MonochromeTabsProps<T>) {
   const groupId = useId();
 
@@ -42,14 +44,22 @@ export function MonochromeTabs<T extends string>({
     }
   };
 
-  const pad = size === 'md' ? 'h-9 px-4 text-xs' : 'h-8 px-3 text-xs';
+  const pad = fitMobile
+    ? 'flex-auto min-w-0 px-1.5 min-[400px]:px-2 sm:flex-none sm:px-3 py-2 sm:py-0 sm:h-8 text-[10px] min-[390px]:text-[11px] sm:text-xs tracking-[-0.015em] sm:tracking-normal'
+    : size === 'md'
+      ? 'h-9 px-4 text-xs'
+      : 'h-8 px-3 text-xs';
+
+  const containerLayout = fitMobile
+    ? 'flex w-full box-border overflow-hidden gap-0.5 sm:inline-flex sm:w-auto sm:gap-0.5'
+    : 'inline-flex gap-0.5';
 
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel}
       onKeyDown={handleKeyDown}
-      className={`inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-white/[0.04] p-1 ${className}`}
+      className={`${containerLayout} items-center rounded-full border border-white/10 bg-white/[0.04] p-1 ${className}`}
     >
       {options.map((opt) => {
         const selected = opt.value === value;

@@ -11,6 +11,7 @@ import { PastPapersHub } from './components/PastPapersHub';
 import { PastPaperMcqMode } from './components/PastPaperMcqMode';
 import { FirstLoginMediumModal } from './components/FirstLoginMediumModal';
 import { SettingsModal } from './components/SettingsModal';
+import { StudySessionsLogModal } from './components/StudySessionsLogModal';
 import { AuthScreen } from './components/AuthScreen';
 import { SUBJECT_MAP } from './data/syllabus';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -34,12 +35,17 @@ import {
 } from './lib/storage';
 import {
   deleteRemoteRow,
+  deleteStudySessionFromSupabase,
   fetchPaperPacks,
+  fetchUserStudySessions,
   pushPrivateStoreToSupabase,
   syncAndMigrateStoreWithSupabase,
   upsertAppSettingsToSupabase,
+  upsertStudySessionToSupabase,
+  upsertUnitStatusToSupabase,
 } from './lib/supabase';
-import { getColomboDateKey } from './lib/time';
+import type { SessionFilterSubject } from './lib/studySessionsLog';
+import { DEFAULT_EXAM_DATE, getColomboDateKey } from './lib/time';
 import type {
   AmbientPresetId,
   AppSettings,
@@ -79,7 +85,10 @@ export default function App() {
   const [route, setRoute] = useState<RouteState>({ view: 'home' });
   const [splashDone, setSplashDone] = useState<boolean>(() => isAutostart());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsFocusSection, setSettingsFocusSection] = useState<'homeCards' | null>(null);
+  const [sessionLogOpen, setSessionLogOpen] = useState(false);
+  const [sessionLogInitialSubject, setSessionLogInitialSubject] =
+    useState<SessionFilterSubject>('all');
+  const [sessionLogLoading, setSessionLogLoading] = useState(false);
   const [authScreenManualOpen, setAuthScreenManualOpen] = useState(false);
   const [continuedOffline, setContinuedOffline] = useState(false);
   const [isSweeping, setIsSweeping] = useState(false);
@@ -97,6 +106,7 @@ export default function App() {
   const revealSeqRef = useRef(0);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const deletedSessionIdsRef = useRef<Set<string>>(new Set());
   const syncDebounceRef = useRef<number | null>(null);
   const [cloudSettingsHydratedUserId, setCloudSettingsHydratedUserId] = useState<string | null>(
     null,
@@ -225,13 +235,20 @@ export default function App() {
   // Settings — immediately upsert app_settings to Supabase when signed in.
   const handleUpdateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
-      const normalizedPatch: Partial<AppSettings> =
-        patch.topicMedium !== undefined ? { ...patch, hasSelectedMedium: true } : patch;
+      const normalizedPatch: Partial<AppSettings> = {
+        ...(patch.topicMedium !== undefined ? { ...patch, hasSelectedMedium: true } : patch),
+        examDate: DEFAULT_EXAM_DATE,
+      };
       const nextSettings: AppSettings = {
         ...storeRef.current.app_settings,
         ...normalizedPatch,
+        examDate: DEFAULT_EXAM_DATE,
       };
-      updateSlice('app_settings', (prev) => ({ ...prev, ...normalizedPatch }));
+      updateSlice('app_settings', (prev) => ({
+        ...prev,
+        ...normalizedPatch,
+        examDate: DEFAULT_EXAM_DATE,
+      }));
       const uid = supabaseAuth.user?.id;
       if (uid) {
         void upsertAppSettingsToSupabase(uid, nextSettings, storeRef.current.pinned_playlists);
@@ -289,27 +306,48 @@ export default function App() {
     [supabaseAuth.user, updateSlice],
   );
 
-  // Syllabus Units (Coverage Tracker ONLY: Not Started -> Revising -> Covered)
+  // Syllabus Units (Coverage Tracker ONLY: Not Started -> Revising -> Covered + Subtopic Checklists)
   const handleUpdateUnit = useCallback(
-    (unitId: string, patch: Partial<Pick<UnitProgressRecord, 'status' | 'notes'>>) => {
+    (
+      unitId: string,
+      patch: Partial<Pick<UnitProgressRecord, 'status' | 'notes' | 'subtopicProgress'>>,
+    ) => {
+      const nowIso = new Date().toISOString();
+      const prevRecord = storeRef.current.unit_statuses[unitId] ?? {
+        unitId,
+        status: 'Not Started' as const,
+        notes: '',
+        updatedAt: nowIso,
+      };
+      const nextRecord: UnitProgressRecord = {
+        ...prevRecord,
+        ...patch,
+        updatedAt: nowIso,
+      };
+
       updateSlice('unit_statuses', (prev) => {
         const current = prev[unitId] ?? {
           unitId,
           status: 'Not Started' as const,
           notes: '',
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
         return {
           ...prev,
           [unitId]: {
             ...current,
             ...patch,
-            updatedAt: new Date().toISOString(),
+            updatedAt: nowIso,
           },
         };
       });
+
+      const uid = supabaseAuth.user?.id;
+      if (uid && (patch.status !== undefined || patch.subtopicProgress !== undefined)) {
+        void upsertUnitStatusToSupabase(uid, nextRecord);
+      }
     },
-    [updateSlice],
+    [supabaseAuth.user?.id, updateSlice],
   );
 
   // Past Paper Score Logs, Mistakes Bank & Resource Links Vault
@@ -454,6 +492,65 @@ export default function App() {
     [supabaseAuth.user?.id, updateSlice],
   );
 
+  // Study Sessions Log — open, live refresh from Supabase, manual add, and confirmed delete
+  const handleOpenSessionLog = useCallback(
+    (initialSubject: SessionFilterSubject = 'all') => {
+      setSessionLogInitialSubject(initialSubject);
+      setSessionLogOpen(true);
+      const uid = supabaseAuth.user?.id;
+      if (!uid) return;
+      setSessionLogLoading(true);
+      void fetchUserStudySessions(uid)
+        .then((res) => {
+          if (!res.ok) return;
+          setStore((prev) => {
+            const remoteMap = new Map<string, StudySession>();
+            for (const row of res.sessions) {
+              if (!deletedSessionIdsRef.current.has(row.id)) {
+                remoteMap.set(row.id, row);
+              }
+            }
+            for (const localRow of prev.study_sessions) {
+              if (!remoteMap.has(localRow.id) && !deletedSessionIdsRef.current.has(localRow.id)) {
+                remoteMap.set(localRow.id, localRow);
+              }
+            }
+            const nextSessions = Array.from(remoteMap.values());
+            saveStoreSlice('study_sessions', nextSessions);
+            return { ...prev, study_sessions: nextSessions };
+          });
+        })
+        .finally(() => {
+          setSessionLogLoading(false);
+        });
+    },
+    [supabaseAuth.user?.id],
+  );
+
+  const handleAddManualStudySession = useCallback(
+    (session: StudySession) => {
+      deletedSessionIdsRef.current.delete(session.id);
+      updateSlice('study_sessions', (prev) => [session, ...prev]);
+      const uid = supabaseAuth.user?.id;
+      if (uid) {
+        void upsertStudySessionToSupabase(uid, session);
+      }
+    },
+    [supabaseAuth.user?.id, updateSlice],
+  );
+
+  const handleDeleteStudySession = useCallback(
+    (sessionId: string) => {
+      deletedSessionIdsRef.current.add(sessionId);
+      updateSlice('study_sessions', (prev) => prev.filter((s) => s.id !== sessionId));
+      const uid = supabaseAuth.user?.id;
+      if (uid) {
+        void deleteStudySessionFromSupabase(uid, sessionId);
+      }
+    },
+    [supabaseAuth.user?.id, updateSlice],
+  );
+
   /**
    * Completes a Past Paper MCQ attempt:
    * 1. Saves PaperAttempt (no unit_id) to `paper_attempts`.
@@ -475,6 +572,7 @@ export default function App() {
           startedAt: startedAtIso,
           endedAt: attempt.completedAt,
           dateKey: getColomboDateKey(endedDate),
+          source: 'mcq',
         };
         updateSlice('study_sessions', (prev) => [session, ...prev]);
       }
@@ -568,14 +666,14 @@ export default function App() {
         {/* Locked lightweight Monochrome Galaxy backdrop — pauses in Study Mode, Fullscreen MCQ Mode, & during sweeps/drawers */}
         <MonochromeGalaxyBackdrop
           paused={isFullscreenFocus}
-          sweeping={isSweeping || overlayOpen}
+          sweeping={isSweeping || overlayOpen || sessionLogOpen}
         />
 
         {/* Optional desktop-only monochrome wireframe cursor spaceship (auto-hidden in Study Mode & Fullscreen MCQ Mode) */}
         <CursorSpaceship
           enabled={store.app_settings.cursorShip}
           routeView={route.view}
-          sweeping={isSweeping || overlayOpen}
+          sweeping={isSweeping || overlayOpen || sessionLogOpen}
         />
 
         {/* Curved optical lens wave + brief horizontal lens flare */}
@@ -620,7 +718,7 @@ export default function App() {
           >
             {route.view === 'home' && (
               <HomeDashboard
-                examDate={store.app_settings.examDate}
+                displayName={supabaseAuth.displayName}
                 sessions={store.study_sessions}
                 todos={store.todos}
                 homeCards={store.app_settings.homeCards}
@@ -631,7 +729,6 @@ export default function App() {
                   if (spotify.configured) {
                     void spotify.connect();
                   } else {
-                    setSettingsFocusSection(null);
                     setSettingsOpen(true);
                   }
                 }}
@@ -641,12 +738,8 @@ export default function App() {
                 onOpenSubject={(subject, sourceEl) =>
                   navigateWithSweep({ view: 'subject', subject }, sourceEl)
                 }
-                onOpenCustomize={() => {
-                  setSettingsFocusSection('homeCards');
-                  setSettingsOpen(true);
-                }}
+                onOpenSessionLog={() => handleOpenSessionLog('all')}
                 onOpenSettings={() => {
-                  setSettingsFocusSection(null);
                   setSettingsOpen(true);
                 }}
               />
@@ -669,8 +762,8 @@ export default function App() {
                 supabaseConfigured={supabaseAuth.configured}
                 isAuthenticated={Boolean(supabaseAuth.user)}
                 onBack={(sourceEl) => navigateWithSweep({ view: 'home' }, sourceEl)}
+                onOpenSessionLog={(subj) => handleOpenSessionLog(subj)}
                 onOpenSettings={() => {
-                  setSettingsFocusSection(null);
                   setSettingsOpen(true);
                 }}
                 onStartStudy={(unitId, sourceEl) =>
@@ -726,12 +819,10 @@ export default function App() {
                 userId={supabaseAuth.user?.id ?? null}
                 supabaseConfigured={supabaseAuth.configured}
                 isAuthenticated={Boolean(supabaseAuth.user)}
-                onChangeSubject={(subject) => setRoute({ view: 'papers', subject })}
                 onBack={(sourceEl) =>
                   navigateWithSweep({ view: 'subject', subject: route.subject }, sourceEl)
                 }
                 onOpenSettings={() => {
-                  setSettingsFocusSection(null);
                   setSettingsOpen(true);
                 }}
                 onStartPaper={(pack, sourceEl) =>
@@ -827,10 +918,22 @@ export default function App() {
           onSelect={handleSelectInitialMedium}
         />
 
+        {/* Study Sessions Log Modal (view, filter, delete, manually add study times) */}
+        {sessionLogOpen && (
+          <StudySessionsLogModal
+            open={sessionLogOpen}
+            initialSubject={sessionLogInitialSubject}
+            sessions={store.study_sessions}
+            loadingCloud={sessionLogLoading}
+            onClose={() => setSessionLogOpen(false)}
+            onAddManualSession={handleAddManualStudySession}
+            onDeleteSession={handleDeleteStudySession}
+          />
+        )}
+
         {/* Settings & Local Backup Modal */}
         <SettingsModal
           open={settingsOpen}
-          focusSection={settingsFocusSection}
           settings={store.app_settings}
           pinnedPlaylists={store.pinned_playlists}
           spotify={spotify}
@@ -838,7 +941,6 @@ export default function App() {
           onOpenAuthModal={() => setAuthScreenManualOpen(true)}
           onClose={() => {
             setSettingsOpen(false);
-            setSettingsFocusSection(null);
           }}
           onUpdateSettings={handleUpdateSettings}
           onAddPinnedPlaylist={handleAddPinnedPlaylist}

@@ -1,7 +1,6 @@
 import { ArrowLeft, Settings } from 'lucide-react';
-import { MonochromeTabs } from './MonochromeTabs';
 import { PastPaperLibrary } from './PastPaperLibrary';
-import { SUBJECT_LIST, SUBJECT_MAP } from '../data/syllabus';
+import { SUBJECT_MAP } from '../data/syllabus';
 import { isWiwaranaAllowedForSubject } from '../lib/paperPacks';
 import type { PaperAttempt, PaperPack, SubjectId } from '../types/lockin';
 
@@ -14,7 +13,6 @@ interface PastPapersHubProps {
   userId: string | null;
   supabaseConfigured: boolean;
   isAuthenticated: boolean;
-  onChangeSubject: (subject: SubjectId) => void;
   onBack: (sourceEl: Element | null) => void;
   onOpenSettings: () => void;
   onStartPaper: (pack: PaperPack, sourceEl: Element | null) => void;
@@ -36,7 +34,6 @@ export function PastPapersHub({
   userId,
   supabaseConfigured,
   isAuthenticated,
-  onChangeSubject,
   onBack,
   onOpenSettings,
   onStartPaper,
@@ -70,7 +67,13 @@ export function PastPapersHub({
       </header>
 
       <section className="mx-auto mt-10 flex w-full max-w-3xl flex-col items-center text-center sm:mt-12">
-        <h1 className="text-[clamp(2.25rem,5.5vw,3.5rem)] font-extrabold leading-none tracking-[-0.045em] text-white">
+        <p
+          data-testid="mcq-hub-subject-label"
+          className="text-[11px] font-medium tracking-[0.2em] text-[#A1A1AA] uppercase"
+        >
+          {meta.name}
+        </p>
+        <h1 className="mt-2.5 text-[clamp(2.25rem,5.5vw,3.5rem)] font-extrabold leading-none tracking-[-0.045em] text-white">
           Past Papers
         </h1>
         <p className="mt-3 text-xs font-medium tracking-[0.04em] text-[#A1A1AA]">
@@ -78,16 +81,6 @@ export function PastPapersHub({
             ? 'G.C.E. A/L Paper I Image Packs · Physics Wiwarana'
             : `G.C.E. A/L ${meta.name} Paper I Image Packs`}
         </p>
-
-        <div className="mt-6">
-          <MonochromeTabs
-            aria-label="Past papers subject"
-            value={subject}
-            onValueChange={(v) => onChangeSubject(v as SubjectId)}
-            size="sm"
-            options={SUBJECT_LIST.map((s) => ({ value: s.id, label: s.name }))}
-          />
-        </div>
       </section>
 
       <section

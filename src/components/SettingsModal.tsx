@@ -14,6 +14,7 @@ import {
   Smartphone,
   Trash2,
   Upload,
+  User,
   X,
 } from 'lucide-react';
 import { InstallAppModal } from './InstallAppModal';
@@ -21,6 +22,7 @@ import { MonochromeTabs } from './MonochromeTabs';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { UseSpotifyAuthResult } from '../hooks/useSpotify';
 import type { UseSupabaseAuthResult } from '../hooks/useSupabaseAuth';
+import { validateDisplayName } from '../lib/authValidation';
 import {
   BACKDROP_VARIANTS,
   MODAL_VARIANTS,
@@ -45,7 +47,6 @@ import type {
 
 interface SettingsModalProps {
   open: boolean;
-  focusSection?: 'homeCards' | null;
   settings: AppSettings;
   pinnedPlaylists: PinnedPlaylist[];
   spotify: UseSpotifyAuthResult;
@@ -62,7 +63,6 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   open,
-  focusSection = null,
   settings,
   pinnedPlaylists,
   spotify,
@@ -77,7 +77,6 @@ export function SettingsModal({
   onImportJson,
 }: SettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const homeCardsSectionRef = useRef<HTMLDivElement | null>(null);
   const deepLinkCleanupRef = useRef<(() => void) | null>(null);
   const widgetNoticeTimerRef = useRef<number | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
@@ -87,13 +86,44 @@ export function SettingsModal({
   const [playlistError, setPlaylistError] = useState<string | null>(null);
   const [widgetAction, setWidgetAction] = useState<'refresh' | 'reset' | null>(null);
   const [widgetNotice, setWidgetNotice] = useState<string | null>(null);
+  const [nameInput, setNameInput] = useState<string>(supabaseAuth.displayName ?? '');
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameFeedback, setNameFeedback] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   useEffect(() => {
     if (!open) {
       setInstallModalOpen(false);
+      setNameFeedback(null);
+      setNameError(null);
+    } else {
+      setNameInput(supabaseAuth.displayName ?? '');
     }
-  }, [open]);
+  }, [open, supabaseAuth.displayName]);
+
+  const handleSaveDisplayName = async (e: FormEvent) => {
+    e.preventDefault();
+    setNameFeedback(null);
+    setNameError(null);
+    const check = validateDisplayName(nameInput);
+    if (!check.valid) {
+      setNameError(check.error);
+      return;
+    }
+    setNameSaving(true);
+    try {
+      const res = await supabaseAuth.updateDisplayName(check.name);
+      if (res.ok) {
+        setNameInput(res.displayName);
+        setNameFeedback('Name saved.');
+      } else {
+        setNameError(res.error);
+      }
+    } finally {
+      setNameSaving(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -104,14 +134,6 @@ export function SettingsModal({
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!open || focusSection !== 'homeCards') return;
-    const timerId = window.setTimeout(() => {
-      homeCardsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 120);
-    return () => window.clearTimeout(timerId);
-  }, [open, focusSection]);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -203,7 +225,55 @@ export function SettingsModal({
 
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 sm:px-7 sm:py-6">
               {/* 1. Syllabus unit medium */}
-              <div className="flex items-center justify-between gap-4">
+              {/* 0. Display Name (shown in Dashboard greeting) */}
+              <div data-testid="settings-display-name-section">
+                <div className="flex items-center gap-2">
+                  <User className="h-4 w-4 text-[#A1A1AA]" />
+                  <label htmlFor="settings-display-name" className="text-sm font-medium text-white">
+                    Display Name
+                  </label>
+                </div>
+                <p className="mt-0.5 text-xs text-[#A1A1AA]">
+                  Shown in your Dashboard greeting above the countdown.
+                </p>
+                <form onSubmit={handleSaveDisplayName} noValidate className="mt-2.5 flex gap-2">
+                  <input
+                    id="settings-display-name"
+                    data-testid="settings-display-name-input"
+                    type="text"
+                    maxLength={60}
+                    autoComplete="name"
+                    value={nameInput}
+                    onChange={(e) => {
+                      setNameInput(e.target.value);
+                      if (nameError) setNameError(null);
+                      if (nameFeedback) setNameFeedback(null);
+                    }}
+                    placeholder="Enter your name"
+                    className="h-10 min-w-0 flex-1 rounded-xl border border-white/12 bg-white/[0.04] px-3.5 text-sm text-white placeholder:text-[#52525B] transition-colors duration-[180ms] focus:border-white/30 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="settings-save-name-btn"
+                    disabled={nameSaving}
+                    className="inline-flex h-10 shrink-0 items-center justify-center rounded-xl bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7] disabled:opacity-50"
+                  >
+                    {nameSaving ? 'Saving…' : 'Save'}
+                  </button>
+                </form>
+                {nameError && (
+                  <p role="alert" className="mt-2 text-xs text-[#E4E4E7]">
+                    {nameError}
+                  </p>
+                )}
+                {nameFeedback && (
+                  <p role="status" className="mt-2 text-xs text-[#A1A1AA]">
+                    {nameFeedback}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
                 <div>
                   <p className="text-sm font-medium text-white">Syllabus Unit Medium</p>
                   <p className="mt-0.5 text-xs text-[#A1A1AA]">
@@ -248,13 +318,8 @@ export function SettingsModal({
 
               {/* 3. Home Dashboard Cards (Reorderable below pinned Subjects) */}
               <div
-                ref={homeCardsSectionRef}
                 data-testid="settings-home-cards-section"
-                className={
-                  focusSection === 'homeCards'
-                    ? 'rounded-2xl border border-white/14 bg-white/[0.03] p-3.5'
-                    : 'border-t border-white/[0.08] pt-5'
-                }
+                className="border-t border-white/[0.08] pt-5"
               >
                 {(() => {
                   const orderedCards = sanitizeHomeCardOrder(settings.homeCardOrder);
@@ -463,25 +528,6 @@ export function SettingsModal({
                     </>
                   );
                 })()}
-              </div>
-
-              {/* 6. Editable 2027 A/L Exam Date */}
-              <div className="border-t border-white/[0.08] pt-5">
-                <label htmlFor="settings-exam-date" className="block text-sm font-medium text-white">
-                  2027 A/L Exam Date
-                </label>
-                <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                  Target date for the 2027 A/L exam countdown.
-                </p>
-                <input
-                  id="settings-exam-date"
-                  type="date"
-                  value={settings.examDate}
-                  onChange={(e) => {
-                    if (e.target.value) onUpdateSettings({ examDate: e.target.value });
-                  }}
-                  className="mt-2.5 h-11 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3.5 text-sm text-white tabular-nums transition-colors duration-[180ms] focus:border-white/30 focus:outline-none"
-                />
               </div>
 
               {/* 5. Audio & Spotify */}

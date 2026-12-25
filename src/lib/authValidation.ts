@@ -48,7 +48,57 @@ export type ValidationResult =
   | { valid: true; email: string }
   | { valid: false; error: string };
 
+export type DisplayNameValidationResult =
+  | { valid: true; name: string }
+  | { valid: false; error: string };
+
+export type SignUpValidationResult =
+  | { valid: true; name: string; email: string }
+  | { valid: false; error: string };
+
+export const MAX_DISPLAY_NAME_LENGTH = 60;
+
 const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function normalizeDisplayName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, MAX_DISPLAY_NAME_LENGTH).trim() || null;
+}
+
+export function validateDisplayName(rawName: string): DisplayNameValidationResult {
+  const name = normalizeDisplayName(rawName);
+  if (!name) {
+    return { valid: false, error: 'Enter your name.' };
+  }
+  return { valid: true, name };
+}
+
+/**
+ * Extracts a user's saved display name from Supabase Auth `user_metadata`.
+ * Never falls back to email address or placeholder strings.
+ */
+export function extractUserDisplayName(
+  userMetadata: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!userMetadata || typeof userMetadata !== 'object') return null;
+  return (
+    normalizeDisplayName(userMetadata.display_name) ??
+    normalizeDisplayName(userMetadata.full_name) ??
+    normalizeDisplayName(userMetadata.name) ??
+    null
+  );
+}
+
+/**
+ * Minimal monochrome Dashboard greeting rendered above the exam countdown.
+ * Falls back cleanly to "Hi" when no name has been saved yet.
+ */
+export function formatDashboardGreeting(displayName: string | null | undefined): string {
+  const clean = normalizeDisplayName(displayName);
+  return clean ? `Hi ${clean}!` : 'Hi';
+}
 
 export function validateEmailAddress(rawEmail: string): ValidationResult {
   const email = rawEmail.trim();
@@ -74,10 +124,13 @@ export function validateSignInForm(rawEmail: string, password: string): Validati
 }
 
 export function validateSignUpForm(
+  rawName: string,
   rawEmail: string,
   password: string,
   confirmPassword: string,
-): ValidationResult {
+): SignUpValidationResult {
+  const nameCheck = validateDisplayName(rawName);
+  if (!nameCheck.valid) return nameCheck;
   const emailCheck = validateEmailAddress(rawEmail);
   if (!emailCheck.valid) return emailCheck;
   if (password.length < 6) {
@@ -86,7 +139,7 @@ export function validateSignUpForm(
   if (password !== confirmPassword) {
     return { valid: false, error: 'Passwords do not match.' };
   }
-  return { valid: true, email: emailCheck.email };
+  return { valid: true, name: nameCheck.name, email: emailCheck.email };
 }
 
 export function validateForgotPasswordForm(rawEmail: string): ValidationResult {

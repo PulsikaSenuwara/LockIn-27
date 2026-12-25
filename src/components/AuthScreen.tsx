@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { motion } from 'framer-motion';
-import { KeyRound, Loader2, Mail, ShieldCheck } from 'lucide-react';
+import { KeyRound, Loader2, Mail, ShieldCheck, User } from 'lucide-react';
 import { MonochromeTabs } from './MonochromeTabs';
 import { MODAL_VARIANTS, TRANSITION_PANEL } from '../lib/motion';
 import {
@@ -20,6 +20,7 @@ interface AuthScreenProps {
 
 export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScreenProps) {
   const [mode, setMode] = useState<AuthScreenMode>('signin');
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -93,7 +94,7 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
     }
 
     // Create Account (signup)
-    const check = validateSignUpForm(email, password, confirmPassword);
+    const check = validateSignUpForm(name, email, password, confirmPassword);
     if (!check.valid) {
       setError(check.error);
       return;
@@ -106,8 +107,9 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
     }
     setSubmitting(true);
     try {
-      const res = await auth.signUp(check.email, password);
+      const res = await auth.signUp(check.email, password, check.name);
       if (res.ok) {
+        setName('');
         setPassword('');
         setConfirmPassword('');
         if (res.needsEmailConfirmation) {
@@ -179,6 +181,32 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
 
         {/* Auth Form */}
         <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
+          {mode === 'signup' && (
+            <div>
+              <label htmlFor="auth-screen-name" className="block text-xs font-medium text-[#D4D4D8]">
+                Name
+              </label>
+              <div className="relative mt-1.5">
+                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#52525B]" />
+                <input
+                  id="auth-screen-name"
+                  data-testid="auth-signup-name-input"
+                  type="text"
+                  required
+                  maxLength={60}
+                  autoComplete="name"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  placeholder="Your name"
+                  className="h-11 w-full rounded-xl border border-white/12 bg-white/[0.04] pl-10 pr-3.5 text-sm text-white placeholder:text-[#52525B] transition-colors duration-[180ms] focus:border-white/30 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
           <div>
             <label htmlFor="auth-screen-email" className="block text-xs font-medium text-[#D4D4D8]">
               Email
