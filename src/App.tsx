@@ -76,12 +76,6 @@ import { DEFAULT_EXAM_DATE, getColomboDateKey } from './lib/time';
 import { plannerSubjectToAppSubject } from './lib/weekPlanner';
 import { pushNativeWidgetSummary } from './lib/widgetBridge';
 import { buildLiveWidgetPayloadFromStore } from './lib/widgetSummary';
-import {
-  applySubjectColorsMode,
-  readSubjectColorsMode,
-  writeSubjectColorsMode,
-  type SubjectColorsMode,
-} from './theme/subjectColors';
 import type {
   AmbientPresetId,
   AppSettings,
@@ -127,9 +121,6 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
   const [adminMode, setAdminMode] = useState<boolean>(() => readAdminModePreference());
-  const [subjectColorsMode, setSubjectColorsMode] = useState<SubjectColorsMode>(() =>
-    readSubjectColorsMode(),
-  );
   const [sessionLogOpen, setSessionLogOpen] = useState(false);
   const [sessionLogInitialSubject, setSessionLogInitialSubject] =
     useState<SessionFilterSubject>('all');
@@ -317,17 +308,6 @@ export default function App() {
         setViewReveal(null);
       }
     });
-  }, []);
-
-  // Apply Subject Colors mode immediately to document.documentElement (zero reload)
-  useEffect(() => {
-    applySubjectColorsMode(subjectColorsMode);
-  }, [subjectColorsMode]);
-
-  const handleChangeSubjectColorsMode = useCallback((nextMode: SubjectColorsMode) => {
-    setSubjectColorsMode(nextMode);
-    writeSubjectColorsMode(nextMode);
-    applySubjectColorsMode(nextMode);
   }, []);
 
   // Strict fallback: guarantee the splash screen unmounts within 1200ms
@@ -1146,10 +1126,13 @@ export default function App() {
           >
             {route.view === 'home' && (
               <HomeDashboard
+                userId={supabaseAuth.user?.id ?? null}
                 displayName={supabaseAuth.displayName}
+                topicMedium={store.app_settings.topicMedium}
                 sessions={store.study_sessions}
                 unitStatuses={store.unit_statuses}
                 todos={store.todos}
+                paperPacks={paperPacks}
                 homeCards={store.app_settings.homeCards}
                 homeCardOrder={store.app_settings.homeCardOrder}
                 spotifyTier={spotify.tier}
@@ -1170,6 +1153,7 @@ export default function App() {
                 onOpenWeekPlanner={(sourceEl) =>
                   navigateWithSweep({ view: 'planner' }, sourceEl)
                 }
+                onStartPlannerBlock={handleStartPlannerBlock}
                 onOpenSessionLog={() => handleOpenSessionLog('all')}
                 onOpenSettings={() => {
                   setSettingsOpen(true);
@@ -1181,7 +1165,6 @@ export default function App() {
               <WeekPlannerView
                 userId={supabaseAuth.user.id}
                 topicMedium={store.app_settings.topicMedium}
-                subjectColorsMode={subjectColorsMode}
                 localSessions={store.study_sessions}
                 paperPacks={paperPacks}
                 onBack={(sourceEl) => navigateWithSweep({ view: 'home' }, sourceEl)}
@@ -1409,8 +1392,6 @@ export default function App() {
             <SettingsModal
               open={settingsOpen}
               settings={store.app_settings}
-              subjectColorsMode={subjectColorsMode}
-              onChangeSubjectColorsMode={handleChangeSubjectColorsMode}
               pinnedPlaylists={store.pinned_playlists}
               spotify={spotify}
               supabaseAuth={supabaseAuth}

@@ -52,6 +52,15 @@ export const TIMELINE_HOUR_ROWS: readonly number[] = Array.from(
   (_, idx) => TIMELINE_START_HOUR + idx,
 );
 
+/** Compact Dashboard timetable: 8 two-hour bands from 06:00 AM to 10:00 PM (960 min) */
+export const COMPACT_TIMELINE_START_HOUR = 6;
+export const COMPACT_TIMELINE_END_HOUR = 22;
+export const COMPACT_TIMELINE_START_MINUTES = COMPACT_TIMELINE_START_HOUR * 60;
+export const COMPACT_TIMELINE_END_MINUTES = COMPACT_TIMELINE_END_HOUR * 60;
+export const COMPACT_TIMELINE_TOTAL_MINUTES =
+  COMPACT_TIMELINE_END_MINUTES - COMPACT_TIMELINE_START_MINUTES;
+export const COMPACT_TIMELINE_BANDS: readonly number[] = [6, 8, 10, 12, 14, 16, 18, 20] as const;
+
 export const DURATION_PRESET_CHIPS: readonly { minutes: number; label: string }[] = [
   { minutes: 30, label: '30m' },
   { minutes: 45, label: '45m' },
@@ -446,7 +455,11 @@ export interface PositionedTimelineBlock {
  */
 export function layoutTimedBlocksForDay(
   dayBlocks: readonly WeeklyPlanBlock[],
+  rangeStartMinutes: number = TIMELINE_START_MINUTES,
+  rangeEndMinutes: number = TIMELINE_END_MINUTES,
 ): PositionedTimelineBlock[] {
+  const rangeTotalMinutes = Math.max(60, rangeEndMinutes - rangeStartMinutes);
+
   interface IntervalItem {
     block: WeeklyPlanBlock;
     start: number;
@@ -458,10 +471,17 @@ export function layoutTimedBlocksForDay(
     const startMins = parseStartTimeToMinutes(block.startTime);
     if (startMins === null) continue;
     const rawDuration = Math.max(15, block.durationMinutes);
-    const clampedStart = Math.max(TIMELINE_START_MINUTES, Math.min(TIMELINE_END_MINUTES - 15, startMins));
+    const rawEnd = startMins + rawDuration;
+    if (rawEnd <= rangeStartMinutes || startMins >= rangeEndMinutes) {
+      continue;
+    }
+    const clampedStart = Math.max(
+      rangeStartMinutes,
+      Math.min(rangeEndMinutes - 15, startMins),
+    );
     const clampedEnd = Math.min(
-      TIMELINE_END_MINUTES,
-      Math.max(clampedStart + 15, startMins + rawDuration),
+      rangeEndMinutes,
+      Math.max(clampedStart + 15, rawEnd),
     );
     timed.push({ block, start: clampedStart, end: clampedEnd });
   }
@@ -511,8 +531,8 @@ export function layoutTimedBlocksForDay(
 
     const colCount = Math.max(1, colEnds.length);
     for (const { item, col } of assigned) {
-      const topPct = ((item.start - TIMELINE_START_MINUTES) / TIMELINE_TOTAL_MINUTES) * 100;
-      const heightPct = ((item.end - item.start) / TIMELINE_TOTAL_MINUTES) * 100;
+      const topPct = ((item.start - rangeStartMinutes) / rangeTotalMinutes) * 100;
+      const heightPct = ((item.end - item.start) / rangeTotalMinutes) * 100;
       results.push({
         block: item.block,
         topPct,

@@ -1,34 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_SUBJECT_COLORS_MODE,
-  SUBJECT_COLOR_PALETTES,
+  SUBJECT_COLOR_PALETTE,
   getSubjectColorClasses,
-  resolvePlannerSubjectColorsAttr,
-  resolveRootSubjectColorsAttr,
-  sanitizeSubjectColorsMode,
   toSubjectColorKey,
 } from './subjectColors';
 
-test('sanitizeSubjectColorsMode defaults safely to planner and accepts off/planner/all', () => {
-  assert.equal(DEFAULT_SUBJECT_COLORS_MODE, 'planner');
-  assert.equal(sanitizeSubjectColorsMode('off'), 'off');
-  assert.equal(sanitizeSubjectColorsMode('planner'), 'planner');
-  assert.equal(sanitizeSubjectColorsMode('all'), 'all');
-  assert.equal(sanitizeSubjectColorsMode(null), 'planner');
-  assert.equal(sanitizeSubjectColorsMode('neon'), 'planner');
-  assert.equal(sanitizeSubjectColorsMode(undefined), 'planner');
-});
+test('permanent Option 1 Subject Colors palette matches exact Mint/Sky/Butter pastel tokens', () => {
+  assert.equal(SUBJECT_COLOR_PALETTE.bio.accent, '#86EFAC');
+  assert.equal(SUBJECT_COLOR_PALETTE.bio.text, '#DCFCE7');
+  assert.equal(SUBJECT_COLOR_PALETTE.bio.classText, '#A8C8B5');
 
-test('root and planner data-subject-colors attributes resolve cleanly for Off, Planner, and All modes', () => {
-  assert.equal(resolveRootSubjectColorsAttr('off'), 'off');
-  assert.equal(resolvePlannerSubjectColorsAttr('off'), 'off');
+  assert.equal(SUBJECT_COLOR_PALETTE.chem.accent, '#93C5FD');
+  assert.equal(SUBJECT_COLOR_PALETTE.chem.text, '#DBEAFE');
+  assert.equal(SUBJECT_COLOR_PALETTE.chem.classText, '#A9C2D4');
 
-  assert.equal(resolveRootSubjectColorsAttr('planner'), 'off');
-  assert.equal(resolvePlannerSubjectColorsAttr('planner'), 'on');
-
-  assert.equal(resolveRootSubjectColorsAttr('all'), 'on');
-  assert.equal(resolvePlannerSubjectColorsAttr('all'), 'on');
+  assert.equal(SUBJECT_COLOR_PALETTE.phys.accent, '#FDE68A');
+  assert.equal(SUBJECT_COLOR_PALETTE.phys.text, '#FEF3C7');
+  assert.equal(SUBJECT_COLOR_PALETTE.phys.classText, '#D4C29F');
 });
 
 test('subject color helpers map app and planner subjects to centralized CSS token classes', () => {
@@ -51,12 +40,4 @@ test('subject color helpers map app and planner subjects to centralized CSS toke
   const phys = getSubjectColorClasses('physics');
   assert.equal(phys.shortTag, 'PHYS');
   assert.equal(phys.pill, 'subj-pill-phys');
-
-  // Verify exact Option 1 pastel hexes match the spec
-  assert.equal(SUBJECT_COLOR_PALETTES.on.bio.accent, '#86EFAC');
-  assert.equal(SUBJECT_COLOR_PALETTES.on.chem.accent, '#93C5FD');
-  assert.equal(SUBJECT_COLOR_PALETTES.on.phys.accent, '#FDE68A');
-  assert.equal(SUBJECT_COLOR_PALETTES.off.bio.accent, '#E4E4E7');
-  assert.equal(SUBJECT_COLOR_PALETTES.off.chem.accent, '#D4D4D8');
-  assert.equal(SUBJECT_COLOR_PALETTES.off.phys.accent, '#A1A1AA');
 });

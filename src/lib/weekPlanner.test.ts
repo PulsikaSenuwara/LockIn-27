@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  COMPACT_TIMELINE_BANDS,
+  COMPACT_TIMELINE_END_MINUTES,
+  COMPACT_TIMELINE_START_MINUTES,
   DEFAULT_WEEKLY_PLAN_TARGETS,
   buildCopiedWeekBlocks,
   computeRolloverUpdates,
@@ -263,3 +266,28 @@ test('computeRolloverUpdates moves incomplete non-class blocks from earlier days
   );
   assert.equal(rolloverToTomorrow.updates[0].dayOfWeek, 6);
 });
+
+test('compact Dashboard timetable defines 8 two-hour bands (6 AM – 10 PM) and positions blocks within compact bounds', () => {
+  assert.deepEqual([...COMPACT_TIMELINE_BANDS], [6, 8, 10, 12, 14, 16, 18, 20]);
+  assert.equal(COMPACT_TIMELINE_BANDS.length, 8);
+  assert.equal(COMPACT_TIMELINE_START_MINUTES, 360);
+  assert.equal(COMPACT_TIMELINE_END_MINUTES, 1320);
+
+  const morning = makeBlock({ id: 'm1', startTime: '06:00', durationMinutes: 120 }); // 0%..12.5%
+  const evening = makeBlock({ id: 'e1', startTime: '20:00', durationMinutes: 120 }); // 87.5%..100%
+  const late = makeBlock({ id: 'late', startTime: '22:30', durationMinutes: 60 }); // outside compact window
+
+  const compactLayout = layoutTimedBlocksForDay(
+    [morning, evening, late],
+    COMPACT_TIMELINE_START_MINUTES,
+    COMPACT_TIMELINE_END_MINUTES,
+  );
+  assert.equal(compactLayout.length, 2);
+  const mPos = compactLayout.find((x) => x.block.id === 'm1')!;
+  const ePos = compactLayout.find((x) => x.block.id === 'e1')!;
+  assert.equal(mPos.topPct, 0);
+  assert.equal(mPos.heightPct, 12.5);
+  assert.equal(ePos.topPct, 87.5);
+  assert.equal(ePos.heightPct, 12.5);
+});
+

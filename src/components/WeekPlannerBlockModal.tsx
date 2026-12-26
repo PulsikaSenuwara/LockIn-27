@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Repeat, Trash2, X } from 'lucide-react';
+import { Play, Repeat, Trash2, X } from 'lucide-react';
 import { getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { BACKDROP_VARIANTS, MODAL_VARIANTS, TRANSITION_PANEL } from '../lib/motion';
 import {
@@ -36,6 +36,7 @@ interface WeekPlannerBlockModalProps {
   nextSortOrderForDay: (dayOfWeek: number) => number;
   onSave: (block: WeeklyPlanBlock, isNew: boolean) => void;
   onDelete: (blockId: string) => void;
+  onStartBlock?: (block: WeeklyPlanBlock, sourceEl: Element | null) => void;
   onClose: () => void;
 }
 
@@ -63,6 +64,7 @@ export function WeekPlannerBlockModal({
   nextSortOrderForDay,
   onSave,
   onDelete,
+  onStartBlock,
   onClose,
 }: WeekPlannerBlockModalProps) {
   const isEdit = init?.mode === 'edit' && Boolean(init.block);
@@ -618,6 +620,23 @@ export function WeekPlannerBlockModal({
                 )}
 
                 <div className="flex items-center gap-2">
+                  {isEdit &&
+                    editingBlock &&
+                    onStartBlock &&
+                    (editingBlock.blockType === 'study' || editingBlock.blockType === 'paper') && (
+                      <button
+                        type="button"
+                        data-testid="wp-modal-start-block-btn"
+                        onClick={(e) => {
+                          onClose();
+                          onStartBlock(editingBlock, e.currentTarget);
+                        }}
+                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/18"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                        <span>Start</span>
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={onClose}

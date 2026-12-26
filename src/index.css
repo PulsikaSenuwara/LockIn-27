@@ -464,53 +464,11 @@
 }
 
 /* ============================================================================
- * Centralized Toggleable Subject Colors Token System
- * - Default & [data-subject-colors="off"]: Pure Monochrome Fallback
- * - [data-subject-colors="on"]: Option 1 Dark Translucent Pastel Tints
- *   (Applied on document.documentElement in "All" mode, or scoped to Week Planner
- *    in "Planner" mode — instant zero-reload switching)
+ * Permanent Option 1 Pastel Subject Colors System on Matte-Obsidian (#0A0A0E)
+ * (Centralized :root CSS custom properties — zero toggle, subtle high-signal accents)
  * ============================================================================ */
 
-:root,
-[data-subject-colors='off'] {
-  /* Biology — Monochrome Fallback */
-  --subj-bio-accent: #e4e4e7;
-  --subj-bio-tint: rgba(255, 255, 255, 0.06);
-  --subj-bio-border: rgba(255, 255, 255, 0.16);
-  --subj-bio-text: #f4f4f5;
-  --subj-bio-class-fill: rgba(113, 113, 122, 0.14);
-  --subj-bio-class-border: rgba(113, 113, 122, 0.40);
-  --subj-bio-class-text: #a1a1aa;
-
-  /* Chemistry — Monochrome Fallback */
-  --subj-chem-accent: #d4d4d8;
-  --subj-chem-tint: rgba(255, 255, 255, 0.06);
-  --subj-chem-border: rgba(255, 255, 255, 0.16);
-  --subj-chem-text: #e4e4e7;
-  --subj-chem-class-fill: rgba(113, 113, 122, 0.14);
-  --subj-chem-class-border: rgba(113, 113, 122, 0.40);
-  --subj-chem-class-text: #a1a1aa;
-
-  /* Physics — Monochrome Fallback */
-  --subj-phys-accent: #a1a1aa;
-  --subj-phys-tint: rgba(255, 255, 255, 0.06);
-  --subj-phys-border: rgba(255, 255, 255, 0.16);
-  --subj-phys-text: #e4e4e7;
-  --subj-phys-class-fill: rgba(113, 113, 122, 0.14);
-  --subj-phys-class-border: rgba(113, 113, 122, 0.40);
-  --subj-phys-class-text: #a1a1aa;
-
-  /* School / General — Monochrome Fallback */
-  --subj-general-accent: #a1a1aa;
-  --subj-general-tint: rgba(255, 255, 255, 0.05);
-  --subj-general-border: rgba(255, 255, 255, 0.14);
-  --subj-general-text: #d4d4d8;
-  --subj-general-class-fill: rgba(82, 82, 91, 0.18);
-  --subj-general-class-border: rgba(113, 113, 122, 0.42);
-  --subj-general-class-text: #a1a1aa;
-}
-
-[data-subject-colors='on'] {
+:root {
   /* Biology (bio — Light Mint Green) */
   --subj-bio-accent: #86efac;
   --subj-bio-tint: rgba(134, 239, 172, 0.14);

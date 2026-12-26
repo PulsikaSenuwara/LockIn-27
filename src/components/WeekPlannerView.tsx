@@ -9,10 +9,8 @@ import {
 import {
   ArrowLeft,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Copy,
   CornerDownRight,
   Loader2,
@@ -25,29 +23,22 @@ import {
 } from 'lucide-react';
 import { MonochromeTabs } from './MonochromeTabs';
 import { WeekPlannerBlockModal, type BlockModalDraftInit } from './WeekPlannerBlockModal';
+import { WeekTimetableGrid } from './WeekTimetableGrid';
 import { getColomboDateKey } from '../lib/time';
 import {
   DEFAULT_WEEKLY_PLAN_TARGETS,
-  TIMELINE_END_MINUTES,
-  TIMELINE_HOUR_ROWS,
-  TIMELINE_START_HOUR,
-  TIMELINE_START_MINUTES,
-  TIMELINE_TOTAL_MINUTES,
   buildCopiedWeekBlocks,
   computeRolloverUpdates,
   computeWeeklyPlannerSummary,
   formatBlockTimeRange,
   formatDurationCompact,
-  formatHourAxisLabel,
   formatHoursCompact,
-  formatMinutesTo12Hour,
   formatWeekRangeLabel,
   getColomboCurrentTimeMinutes,
   getColomboWeekStart,
   getDayOfWeekIndex,
   getOption1BlockTheme,
   getWeekDayColumns,
-  layoutTimedBlocksForDay,
   sanitizeTargetHours,
   shiftWeekStart,
   sortDayBlocks,
@@ -64,11 +55,7 @@ import {
   upsertWeeklyPlanBlocks,
   upsertWeeklyPlanTargets,
 } from '../lib/weekPlannerApi';
-import {
-  getSubjectColorClasses,
-  resolvePlannerSubjectColorsAttr,
-  type SubjectColorsMode,
-} from '../theme/subjectColors';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   PaperPack,
   StudySession,
@@ -93,7 +80,6 @@ type PlannerViewMode = 'timeline' | 'board';
 interface WeekPlannerViewProps {
   userId: string;
   topicMedium: TopicMedium;
-  subjectColorsMode: SubjectColorsMode;
   localSessions: readonly StudySession[];
   paperPacks: readonly PaperPack[];
   onBack: (sourceEl: Element | null) => void;
@@ -103,13 +89,9 @@ interface WeekPlannerViewProps {
   backActionRef?: MutableRefObject<((cmd: PlannerBackCommand) => void) | null>;
 }
 
-const DESKTOP_HOUR_PX = 60;
-const MOBILE_HOUR_PX = 64;
-
 export function WeekPlannerView({
   userId,
   topicMedium,
-  subjectColorsMode,
   localSessions,
   paperPacks,
   onBack,
@@ -130,7 +112,6 @@ export function WeekPlannerView({
   const [weekSessions, setWeekSessions] = useState<StudySession[] | null>(null);
   const [targets, setTargets] = useState<WeeklyPlanTargets>(DEFAULT_WEEKLY_PLAN_TARGETS);
   const [loadingWeek, setLoadingWeek] = useState<boolean>(true);
-  const [unscheduledCollapsed, setUnscheduledCollapsed] = useState<boolean>(false);
 
   // Modals & Popovers
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
@@ -149,12 +130,8 @@ export function WeekPlannerView({
   const [toast, setToast] = useState<{ message: string; isError?: boolean } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Current Asia/Colombo time for the live white "now" indicator line (refreshes every 60s)
+  // Current Asia/Colombo minutes (used for late-evening rollover destination)
   const [nowMinutes, setNowMinutes] = useState<number>(() => getColomboCurrentTimeMinutes());
-
-  const desktopTimelineScrollRef = useRef<HTMLDivElement | null>(null);
-  const mobileTimelineScrollRef = useRef<HTMLDivElement | null>(null);
-  const hasAutoScrolledRef = useRef<boolean>(false);
 
   const showToast = useCallback((message: string, isError = false) => {
     setToast({ message, isError });
@@ -254,34 +231,6 @@ export function WeekPlannerView({
     };
   }, [showToast, userId, weekStart]);
 
-  // Auto-scroll timeline smoothly toward current Colombo hour (or 07:00 AM) on initial load
-  useEffect(() => {
-    if (viewMode !== 'timeline' || loadingWeek || hasAutoScrolledRef.current) return;
-    hasAutoScrolledRef.current = true;
-
-    const currentHourFloat = nowMinutes / 60;
-    const focusHour =
-      currentHourFloat >= TIMELINE_START_HOUR && currentHourFloat <= 22.5
-        ? Math.max(TIMELINE_START_HOUR, currentHourFloat - 1.5)
-        : 7; // Default to 07:00 AM
-    const offsetHours = Math.max(0, focusHour - TIMELINE_START_HOUR);
-
-    window.requestAnimationFrame(() => {
-      if (desktopTimelineScrollRef.current) {
-        desktopTimelineScrollRef.current.scrollTo({
-          top: Math.round(offsetHours * DESKTOP_HOUR_PX),
-          behavior: 'smooth',
-        });
-      }
-      if (mobileTimelineScrollRef.current) {
-        mobileTimelineScrollRef.current.scrollTo({
-          top: Math.round(offsetHours * MOBILE_HOUR_PX),
-          behavior: 'smooth',
-        });
-      }
-    });
-  }, [loadingWeek, nowMinutes, viewMode]);
-
   // Merge fetched 7-day study_sessions with live localSessions so newly completed sessions show immediately
   const effectiveSessions = useMemo(() => {
     const map = new Map<string, StudySession>();
@@ -321,24 +270,6 @@ export function WeekPlannerView({
     return grouped.map((list) => sortDayBlocks(list));
   }, [blocks]);
 
-  const timedLayoutByDay = useMemo(
-    () => blocksByDay.map((dayList) => layoutTimedBlocksForDay(dayList)),
-    [blocksByDay],
-  );
-
-  const unscheduledBlocksAll = useMemo(
-    () =>
-      blocks
-        .filter((b) => b.startTime === null)
-        .sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.sortOrder - b.sortOrder),
-    [blocks],
-  );
-
-  const unscheduledBlocksMobileDay = useMemo(
-    () => unscheduledBlocksAll.filter((b) => b.dayOfWeek === selectedMobileDay),
-    [selectedMobileDay, unscheduledBlocksAll],
-  );
-
   const rolloverPlan = useMemo(
     () =>
       computeRolloverUpdates({
@@ -351,10 +282,6 @@ export function WeekPlannerView({
   );
 
   const isViewingCurrentWeek = weekStart === currentColomboWeekStart;
-  const nowLineVisible =
-    nowMinutes >= TIMELINE_START_MINUTES && nowMinutes <= TIMELINE_END_MINUTES;
-  const nowTopPct = ((nowMinutes - TIMELINE_START_MINUTES) / TIMELINE_TOTAL_MINUTES) * 100;
-  const nowTimeLabel = formatMinutesTo12Hour(nowMinutes);
 
   const nextSortOrderForDay = useCallback(
     (dayOfWeek: number) => {
@@ -720,7 +647,6 @@ export function WeekPlannerView({
   return (
     <main
       data-testid="week-planner-view"
-      data-subject-colors={resolvePlannerSubjectColorsAttr(subjectColorsMode)}
       className={`safe-page relative z-10 mx-auto flex min-h-dvh w-full max-w-[1380px] flex-col ${
         rolloverPlan.updates.length > 0 ? 'pb-24 md:pb-12' : ''
       }`}
@@ -1063,44 +989,46 @@ export function WeekPlannerView({
         )}
       </section>
 
-      {/* 4. Mobile 7-Day Horizontal Strip (<md, shared across Timeline & List views) */}
-      <section aria-label="Select day of week" className="mt-4 md:hidden">
-        <div className="grid grid-cols-7 gap-1.5 rounded-2xl border border-white/[0.10] bg-[#0A0A0E] p-1.5">
-          {dayColumns.map((col) => {
-            const selected = selectedMobileDay === col.dayOfWeek;
-            const hasBlocks = blocksByDay[col.dayOfWeek].length > 0;
-            return (
-              <button
-                key={col.dateKey}
-                type="button"
-                onClick={() => setSelectedMobileDay(col.dayOfWeek)}
-                className={`flex min-h-[54px] flex-col items-center justify-center rounded-xl py-1.5 transition-colors ${
-                  selected
-                    ? 'bg-white text-[#0A0A0E]'
-                    : col.isToday
-                      ? 'border border-white/30 bg-white/[0.05] text-white'
-                      : 'text-[#A1A1AA] hover:bg-white/[0.04] hover:text-white'
-                }`}
-              >
-                <span className="text-[10px] font-semibold uppercase tracking-[0.06em]">
-                  {col.shortLabel}
-                </span>
-                <span className="mt-0.5 text-sm font-bold tabular-nums">{col.dayNumber}</span>
-                <span
-                  aria-hidden="true"
-                  className={`mt-1 h-1 w-1 rounded-full ${
-                    hasBlocks
-                      ? selected
-                        ? 'bg-[#0A0A0E]'
-                        : 'bg-white/70'
-                      : 'bg-transparent'
+      {/* 4. Mobile 7-Day Horizontal Strip (<md, List view only — Timeline renders full horizontally scrollable 7-column grid) */}
+      {viewMode === 'board' && (
+        <section aria-label="Select day of week" className="mt-4 md:hidden">
+          <div className="grid grid-cols-7 gap-1.5 rounded-2xl border border-white/[0.10] bg-[#0A0A0E] p-1.5">
+            {dayColumns.map((col) => {
+              const selected = selectedMobileDay === col.dayOfWeek;
+              const hasBlocks = blocksByDay[col.dayOfWeek].length > 0;
+              return (
+                <button
+                  key={col.dateKey}
+                  type="button"
+                  onClick={() => setSelectedMobileDay(col.dayOfWeek)}
+                  className={`flex min-h-[54px] flex-col items-center justify-center rounded-xl py-1.5 transition-colors ${
+                    selected
+                      ? 'bg-white text-[#0A0A0E]'
+                      : col.isToday
+                        ? 'border border-white/30 bg-white/[0.05] text-white'
+                        : 'text-[#A1A1AA] hover:bg-white/[0.04] hover:text-white'
                   }`}
-                />
-              </button>
-            );
-          })}
-        </div>
-      </section>
+                >
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.06em]">
+                    {col.shortLabel}
+                  </span>
+                  <span className="mt-0.5 text-sm font-bold tabular-nums">{col.dayNumber}</span>
+                  <span
+                    aria-hidden="true"
+                    className={`mt-1 h-1 w-1 rounded-full ${
+                      hasBlocks
+                        ? selected
+                          ? 'bg-[#0A0A0E]'
+                          : 'bg-white/70'
+                        : 'bg-transparent'
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* 5. Main Planner Canvas (Timeline OR Board/List) */}
       {loadingWeek ? (
@@ -1116,249 +1044,15 @@ export function WeekPlannerView({
           data-testid="wp-timeline-view"
           className="mt-4 flex flex-1 flex-col overflow-hidden rounded-[22px] border border-white/[0.12] bg-[#0A0A0E]"
         >
-          {/* Collapsible Unscheduled Strip (Desktop: all unscheduled in week; Mobile: selected day) */}
-          {unscheduledBlocksAll.length > 0 && (
-            <div className="hidden border-b border-white/[0.10] bg-white/[0.02] px-4 py-2.5 md:block">
-              <button
-                type="button"
-                onClick={() => setUnscheduledCollapsed((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 text-left"
-              >
-                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A1A1AA]">
-                  Unscheduled ({unscheduledBlocksAll.length})
-                </span>
-                {unscheduledCollapsed ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-[#71717A]" />
-                ) : (
-                  <ChevronUp className="h-3.5 w-3.5 text-[#71717A]" />
-                )}
-              </button>
-              {!unscheduledCollapsed && (
-                <div className="mt-2 grid grid-cols-2 gap-2 lg:grid-cols-4">
-                  {unscheduledBlocksAll.map((b) => renderBlockCard(b, 'unscheduled', true))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {unscheduledBlocksMobileDay.length > 0 && (
-            <div className="border-b border-white/[0.10] bg-white/[0.02] px-3.5 py-2.5 md:hidden">
-              <button
-                type="button"
-                onClick={() => setUnscheduledCollapsed((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 text-left"
-              >
-                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#A1A1AA]">
-                  Unscheduled ({unscheduledBlocksMobileDay.length})
-                </span>
-                {unscheduledCollapsed ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-[#71717A]" />
-                ) : (
-                  <ChevronUp className="h-3.5 w-3.5 text-[#71717A]" />
-                )}
-              </button>
-              {!unscheduledCollapsed && (
-                <div className="mt-2 space-y-2">
-                  {unscheduledBlocksMobileDay.map((b) => renderBlockCard(b, 'unscheduled', false))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* DESKTOP 7-COLUMN HOURLY TIMELINE (md+) */}
-          <div className="hidden flex-1 flex-col overflow-hidden md:flex">
-            {/* Day Column Headers */}
-            <div className="grid shrink-0 grid-cols-[68px_repeat(7,minmax(0,1fr))] border-b border-white/[0.10] bg-[#0A0A0E]">
-              <div className="border-r border-white/[0.06]" />
-              {dayColumns.map((col) => (
-                <div
-                  key={col.dateKey}
-                  className={`flex flex-col items-center justify-center border-r border-white/[0.06] py-2.5 last:border-r-0 ${
-                    col.isToday ? 'border-t-2 border-t-white bg-white/[0.03]' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#A1A1AA]">
-                      {col.shortLabel}
-                    </span>
-                    {col.isToday && (
-                      <span className="rounded-full bg-white px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-[#0A0A0E]">
-                        TODAY
-                      </span>
-                    )}
-                  </div>
-                  <span className="mt-0.5 text-sm font-bold text-white tabular-nums">
-                    {col.dayNumber}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            {/* Scrollable Hourly Grid */}
-            <div
-              ref={desktopTimelineScrollRef}
-              className="relative max-h-[70vh] min-h-[520px] flex-1 overflow-y-auto"
-            >
-              <div
-                className="relative grid grid-cols-[68px_repeat(7,minmax(0,1fr))]"
-                style={{ height: `${TIMELINE_HOUR_ROWS.length * DESKTOP_HOUR_PX}px` }}
-              >
-                {/* Left Time Axis */}
-                <div className="relative border-r border-white/[0.08]">
-                  {TIMELINE_HOUR_ROWS.map((hour) => (
-                    <div
-                      key={hour}
-                      className="flex items-start justify-end border-b border-white/[0.06] pr-2.5 pt-1"
-                      style={{ height: `${DESKTOP_HOUR_PX}px` }}
-                    >
-                      <span className="text-[10px] font-medium text-[#71717A] tabular-nums">
-                        {formatHourAxisLabel(hour)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* 7 Day Columns */}
-                {dayColumns.map((col) => {
-                  const positioned = timedLayoutByDay[col.dayOfWeek];
-                  return (
-                    <div
-                      key={col.dateKey}
-                      className={`relative border-r border-white/[0.06] last:border-r-0 ${
-                        col.isToday ? 'bg-white/[0.015]' : ''
-                      }`}
-                    >
-                      {/* Clickable Empty Hourly Slots */}
-                      {TIMELINE_HOUR_ROWS.map((hour) => {
-                        const slotTime = `${String(hour).padStart(2, '0')}:00`;
-                        return (
-                          <button
-                            key={hour}
-                            type="button"
-                            aria-label={`Add block on ${col.fullLabel} at ${formatHourAxisLabel(hour)}`}
-                            onClick={() => openCreateModal(col.dayOfWeek, slotTime)}
-                            className="block w-full border-b border-white/[0.06] transition-colors hover:bg-white/[0.03]"
-                            style={{ height: `${DESKTOP_HOUR_PX}px` }}
-                          />
-                        );
-                      })}
-
-                      {/* Positioned Timed Blocks */}
-                      {positioned.map((item) => (
-                        <div
-                          key={item.block.id}
-                          className="absolute z-10 p-[2px]"
-                          style={{
-                            top: `${item.topPct}%`,
-                            height: `${Math.max(item.heightPct, 2.6)}%`,
-                            left: `${item.leftPct}%`,
-                            width: `${item.widthPct}%`,
-                          }}
-                        >
-                          {renderBlockCard(item.block, 'timeline')}
-                        </div>
-                      ))}
-
-                      {/* Live White "Now" Indicator Line across Today's Column */}
-                      {col.isToday && nowLineVisible && (
-                        <div
-                          aria-label={`Current time ${nowTimeLabel}`}
-                          className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
-                          style={{ top: `${nowTopPct}%` }}
-                        >
-                          <span className="-ml-1 h-2 w-2 shrink-0 rounded-full bg-white" />
-                          <div className="h-[1.5px] flex-1 bg-white/90" />
-                          <span className="mr-1 rounded-full bg-white px-1.5 py-[1px] text-[9px] font-bold text-[#0A0A0E] tabular-nums">
-                            {nowTimeLabel}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* MOBILE SINGLE-DAY VERTICAL TIMELINE (<md) */}
-          <div className="flex flex-1 flex-col overflow-hidden md:hidden">
-            <div
-              ref={mobileTimelineScrollRef}
-              className="relative max-h-[66dvh] min-h-[420px] flex-1 overflow-y-auto"
-            >
-              <div
-                className="relative grid grid-cols-[62px_minmax(0,1fr)]"
-                style={{ height: `${TIMELINE_HOUR_ROWS.length * MOBILE_HOUR_PX}px` }}
-              >
-                {/* Left Time Axis */}
-                <div className="relative border-r border-white/[0.08]">
-                  {TIMELINE_HOUR_ROWS.map((hour) => (
-                    <div
-                      key={hour}
-                      className="flex items-start justify-end border-b border-white/[0.06] pr-2 pt-1"
-                      style={{ height: `${MOBILE_HOUR_PX}px` }}
-                    >
-                      <span className="text-[10px] font-medium text-[#71717A] tabular-nums">
-                        {formatHourAxisLabel(hour)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Selected Day Column */}
-                {(() => {
-                  const col = dayColumns[selectedMobileDay] ?? dayColumns[0];
-                  const positioned = timedLayoutByDay[col.dayOfWeek];
-                  return (
-                    <div className="relative">
-                      {TIMELINE_HOUR_ROWS.map((hour) => {
-                        const slotTime = `${String(hour).padStart(2, '0')}:00`;
-                        return (
-                          <button
-                            key={hour}
-                            type="button"
-                            aria-label={`Add block on ${col.fullLabel} at ${formatHourAxisLabel(hour)}`}
-                            onClick={() => openCreateModal(col.dayOfWeek, slotTime)}
-                            className="block w-full border-b border-white/[0.06] active:bg-white/[0.05]"
-                            style={{ height: `${MOBILE_HOUR_PX}px` }}
-                          />
-                        );
-                      })}
-
-                      {positioned.map((item) => (
-                        <div
-                          key={item.block.id}
-                          className="absolute z-10 p-[2px]"
-                          style={{
-                            top: `${item.topPct}%`,
-                            height: `${Math.max(item.heightPct, 3.2)}%`,
-                            left: `${item.leftPct}%`,
-                            width: `${item.widthPct}%`,
-                          }}
-                        >
-                          {renderBlockCard(item.block, 'timeline')}
-                        </div>
-                      ))}
-
-                      {col.isToday && nowLineVisible && (
-                        <div
-                          aria-label={`Current time ${nowTimeLabel}`}
-                          className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
-                          style={{ top: `${nowTopPct}%` }}
-                        >
-                          <span className="-ml-1 h-2 w-2 shrink-0 rounded-full bg-white" />
-                          <div className="h-[1.5px] flex-1 bg-white/90" />
-                          <span className="mr-1.5 rounded-full bg-white px-1.5 py-[1px] text-[9px] font-bold text-[#0A0A0E] tabular-nums">
-                            {nowTimeLabel}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-            </div>
-          </div>
+          <WeekTimetableGrid
+            mode="full"
+            weekStart={weekStart}
+            blocks={blocks}
+            onSelectBlock={(block) => openEditModal(block)}
+            onStartBlock={onStartBlock}
+            onToggleComplete={handleToggleCompleted}
+            onEmptySlotClick={(dayOfWeek, startTime) => openCreateModal(dayOfWeek, startTime)}
+          />
         </section>
       ) : (
         /* BOARD VIEW (Desktop 7-col) / LIST VIEW (Mobile selected day agenda) */
@@ -1515,6 +1209,7 @@ export function WeekPlannerView({
         nextSortOrderForDay={nextSortOrderForDay}
         onSave={handleSaveBlock}
         onDelete={handleDeleteBlock}
+        onStartBlock={onStartBlock}
         onClose={() => setBlockModalOpen(false)}
       />
 

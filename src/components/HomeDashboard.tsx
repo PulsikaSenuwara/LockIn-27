@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ArrowUpRight, CalendarRange, Music2, Settings, X } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
+import { DashboardThisWeekCard } from './DashboardThisWeekCard';
 import { WorkedHoursChart } from './WorkedHoursChart';
 import { ConsistencyHeatmapCard } from './ConsistencyHeatmapCard';
 import { TodoListCard } from './TodoListCard';
@@ -20,11 +21,14 @@ import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   HomeCardSectionId,
   HomeCardsConfig,
+  PaperPack,
   SpotifyTier,
   StudySession,
   SubjectId,
   TodoItem,
+  TopicMedium,
   UnitProgressRecord,
+  WeeklyPlanBlock,
 } from '../types/lockin';
 import { formatDashboardGreeting } from '../lib/authValidation';
 import {
@@ -35,11 +39,14 @@ import {
 } from '../lib/time';
 
 interface HomeDashboardProps {
+  userId: string | null;
   displayName: string | null;
+  topicMedium: TopicMedium;
   homeCards: HomeCardsConfig;
   homeCardOrder: readonly HomeCardSectionId[];
   sessions: readonly StudySession[];
   unitStatuses: Record<string, UnitProgressRecord>;
+  paperPacks: readonly PaperPack[];
   todos: readonly TodoItem[];
   spotifyTier: SpotifyTier;
   spotifyConnecting: boolean;
@@ -49,16 +56,20 @@ interface HomeDashboardProps {
   onDeleteTodo: (id: string) => void;
   onOpenSubject: (subject: SubjectId, sourceEl: Element | null) => void;
   onOpenWeekPlanner: (sourceEl: Element | null) => void;
+  onStartPlannerBlock: (block: WeeklyPlanBlock, sourceEl: Element | null) => void;
   onOpenSessionLog: () => void;
   onOpenSettings: () => void;
 }
 
 export function HomeDashboard({
+  userId,
   displayName,
+  topicMedium,
   homeCards,
   homeCardOrder,
   sessions,
   unitStatuses,
+  paperPacks,
   todos,
   spotifyTier,
   spotifyConnecting,
@@ -68,6 +79,7 @@ export function HomeDashboard({
   onDeleteTodo,
   onOpenSubject,
   onOpenWeekPlanner,
+  onStartPlannerBlock,
   onOpenSessionLog,
   onOpenSettings,
 }: HomeDashboardProps) {
@@ -98,44 +110,56 @@ export function HomeDashboard({
   const showBothAnalytics = showWorkedHours && showHeatmap;
   const orderedSections = sanitizeHomeCardOrder(homeCardOrder);
 
+  const thisWeekCard = (
+    <DashboardThisWeekCard
+      userId={userId}
+      topicMedium={topicMedium}
+      paperPacks={paperPacks}
+      onOpenWeekPlanner={onOpenWeekPlanner}
+      onStartBlock={onStartPlannerBlock}
+    />
+  );
+
   const renderSection = (sectionId: HomeCardSectionId): ReactNode => {
     if (sectionId === 'analytics') {
       if (!showAnalyticsRow) return null;
       return (
-        <section
-          key="analytics"
-          aria-label="Worked Hours and Consistency"
-          data-testid="home-section-analytics"
-          className={`mt-5 grid grid-cols-1 items-stretch gap-5 ${
-            showBothAnalytics ? 'lg:grid-cols-12' : ''
-          }`}
-        >
-          {showWorkedHours && (
-            <div
-              data-testid="home-worked-hours-slot"
-              className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
-            >
-              <WorkedHoursChart
-                sessions={sessions}
-                onOpenHistory={onOpenSessionLog}
-                selectedMonth={analyticsMonth}
-                onSelectMonth={setAnalyticsMonth}
-              />
-            </div>
-          )}
-          {showHeatmap && (
-            <div
-              data-testid="home-heatmap-slot"
-              className={showBothAnalytics ? 'lg:col-span-5' : 'w-full'}
-            >
-              <ConsistencyHeatmapCard
-                sessions={sessions}
-                selectedMonth={analyticsMonth}
-                onSelectMonth={setAnalyticsMonth}
-              />
-            </div>
-          )}
-        </section>
+        <div key="analytics">
+          {thisWeekCard}
+          <section
+            aria-label="Worked Hours and Consistency"
+            data-testid="home-section-analytics"
+            className={`mt-5 grid grid-cols-1 items-stretch gap-5 ${
+              showBothAnalytics ? 'lg:grid-cols-12' : ''
+            }`}
+          >
+            {showWorkedHours && (
+              <div
+                data-testid="home-worked-hours-slot"
+                className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
+              >
+                <WorkedHoursChart
+                  sessions={sessions}
+                  onOpenHistory={onOpenSessionLog}
+                  selectedMonth={analyticsMonth}
+                  onSelectMonth={setAnalyticsMonth}
+                />
+              </div>
+            )}
+            {showHeatmap && (
+              <div
+                data-testid="home-heatmap-slot"
+                className={showBothAnalytics ? 'lg:col-span-5' : 'w-full'}
+              >
+                <ConsistencyHeatmapCard
+                  sessions={sessions}
+                  selectedMonth={analyticsMonth}
+                  onSelectMonth={setAnalyticsMonth}
+                />
+              </div>
+            )}
+          </section>
+        </div>
       );
     }
 
@@ -318,8 +342,9 @@ export function HomeDashboard({
         </div>
       </section>
 
-      {/* 3. Reorderable dashboard sections below pinned Countdown & Subjects (Analytics · To-Do) */}
+      {/* 3. Reorderable dashboard sections below pinned Countdown & Subjects (This Week + Analytics · To-Do) */}
       <div data-testid="home-reorderable-sections">
+        {!showAnalyticsRow && thisWeekCard}
         {orderedSections.map((sectionId) => renderSection(sectionId))}
       </div>
     </main>
