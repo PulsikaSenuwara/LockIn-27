@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import {
+  evaluateMcqAnswer,
   filterReviewQuestionNumbers,
   getLatestPaperAttemptMap,
   getPhysicsWiwaranaPath,
@@ -14,6 +15,7 @@ import {
   normalizePaperPack,
   parsePaperPackZip,
   parsePaperPackZipFilename,
+  sanitizeAnswerKeyMap,
 } from './paperPacks';
 import type { PaperPack } from '../types/lockin';
 
@@ -289,4 +291,70 @@ test('gradePaperAttempt handles graded and ungraded packs, review filters, lates
 
   assert.equal(getPreloadQuestionIndex(0, 50), 1);
   assert.equal(getPreloadQuestionIndex(49, 50), null);
+});
+
+test('sanitizeAnswerKeyMap, parsePaperPackZip, evaluateMcqAnswer, and gradePaperAttempt support case-insensitive "ALL" full credit', async () => {
+  const sanitized = sanitizeAnswerKeyMap({ '1': 2, '2': 'all', '3': ' ALL ', '4': 9 }, 10);
+  assert.deepEqual(sanitized, { '1': 2, '2': 'ALL', '3': 'ALL' });
+
+  const zip = new JSZip();
+  zip.file('questions/q01.webp', VALID_WEBP);
+  zip.file('questions/q02.webp', VALID_WEBP);
+  zip.file('questions/q03.webp', VALID_WEBP);
+  zip.file(
+    'answers.json',
+    JSON.stringify({
+      subject: 'chemistry',
+      year: 2023,
+      answers: { '1': 4, '2': 'all', '3': 'ALL' },
+    }),
+  );
+  const parsed = await parsePaperPackZip({
+    filename: 'lockin27-chemistry-2023.zip',
+    data: await zip.generateAsync({ type: 'uint8array' }),
+    expectedSubject: 'chemistry',
+  });
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.deepEqual(parsed.pack.answers, { '1': 4, '2': 'ALL', '3': 'ALL' });
+  }
+
+  assert.equal(evaluateMcqAnswer(4, 4), 'correct');
+  assert.equal(evaluateMcqAnswer(2, 4), 'incorrect');
+  assert.equal(evaluateMcqAnswer(null, 4), 'unanswered');
+  assert.equal(evaluateMcqAnswer(1, 'ALL'), 'all');
+  assert.equal(evaluateMcqAnswer(5, 'ALL'), 'all');
+  assert.equal(evaluateMcqAnswer(3, null), 'ungraded');
+
+  const packWithAll: PaperPack = {
+    id: 'chemistry-2023',
+    subject: 'chemistry',
+    year: 2023,
+    totalQuestions: 3,
+    questionPaths: [
+      'chemistry/2023/questions/q01.webp',
+      'chemistry/2023/questions/q02.webp',
+      'chemistry/2023/questions/q03.webp',
+    ],
+    wiwaranaPaths: {},
+    answers: { '1': 4, '2': 'ALL', '3': 2 },
+    hasAnswers: true,
+    hasWiwarana: false,
+    storagePrefix: 'chemistry/2023',
+    createdAt: '2026-12-26T00:00:00Z',
+    updatedAt: '2026-12-26T00:00:00Z',
+  };
+
+  const graded = gradePaperAttempt({
+    pack: packWithAll,
+    userAnswers: { '1': 4, '2': 1, '3': 5 },
+    flaggedNumbers: [],
+    durationSeconds: 7512, // 2h + 5m12s overtime
+  });
+
+  assert.equal(graded.graded, true);
+  assert.equal(graded.score, 2); // Q1 correct + Q2 ALL full credit
+  assert.equal(graded.maxScore, 3);
+  assert.deepEqual(graded.wrongNumbers, [3]);
+  assert.equal(graded.durationSeconds, 7512);
 });

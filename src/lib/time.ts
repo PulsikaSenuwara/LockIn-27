@@ -143,3 +143,18 @@ export function formatTimerClock(totalSeconds: number): string {
   }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
+
+/**
+ * Formats an Exam Mode countdown clock in `HH:MM:SS` (e.g. `02:00:00`, `00:59:59`, `00:00:00`)
+ * and negative overtime as `-HH:MM:SS` (e.g. `-00:00:01`, `-00:05:12`).
+ */
+export function formatExamCountdownClock(remainingSeconds: number): string {
+  const truncated = Math.trunc(remainingSeconds);
+  const isNegative = truncated < 0;
+  const abs = Math.abs(truncated);
+  const hrs = Math.floor(abs / 3600);
+  const mins = Math.floor((abs % 3600) / 60);
+  const secs = abs % 60;
+  const formatted = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return isNegative ? `-${formatted}` : formatted;
+}

@@ -122,3 +122,53 @@ test('hasMcqDraftProgress and shouldThrottleSaveTimerTick behave predictably', (
   assert.equal(shouldThrottleSaveTimerTick(9, 5, 5), false);
   assert.equal(shouldThrottleSaveTimerTick(10, 5, 5), true);
 });
+
+test('McqPaperDraft persists sessionMode and overtimeDismissed cleanly', () => {
+  const storage = createMemoryStorage();
+  const practiceDraft: McqPaperDraft = {
+    version: 1,
+    paperId: 'chemistry-2023',
+    sessionMode: 'practice',
+    answers: { '1': 2 },
+    flaggedNumbers: [],
+    currentIndex: 0,
+    elapsedSeconds: 42,
+    startedAt: '2026-12-26T05:00:00.000Z',
+    updatedAt: '2026-12-26T05:00:42.000Z',
+  };
+  saveMcqPaperDraft('user-a', practiceDraft, storage);
+  const loadedPractice = loadMcqPaperDraft('user-a', 'chemistry-2023', 50, storage);
+  assert.deepEqual(loadedPractice, practiceDraft);
+
+  const examOvertimeDraft: McqPaperDraft = {
+    version: 1,
+    paperId: 'physics-2024',
+    sessionMode: 'exam',
+    overtimeDismissed: true,
+    answers: { '1': 4, '2': 1 },
+    flaggedNumbers: [2],
+    currentIndex: 1,
+    elapsedSeconds: 7512,
+    startedAt: '2026-12-26T05:00:00.000Z',
+    updatedAt: '2026-12-26T07:05:12.000Z',
+  };
+  saveMcqPaperDraft('user-a', examOvertimeDraft, storage);
+  const loadedExam = loadMcqPaperDraft('user-a', 'physics-2024', 50, storage);
+  assert.deepEqual(loadedExam, examOvertimeDraft);
+
+  // Invalid sessionMode values are dropped cleanly
+  const sanitizedInvalid = sanitizeMcqPaperDraft(
+    {
+      paperId: 'biology-2024',
+      sessionMode: 'arcade',
+      answers: { '1': 1 },
+      flaggedNumbers: [],
+      currentIndex: 0,
+      elapsedSeconds: 10,
+    },
+    'biology-2024',
+    50,
+  );
+  assert.ok(sanitizedInvalid);
+  assert.equal(sanitizedInvalid.sessionMode, undefined);
+});

@@ -9,6 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { SUBJECT_MAP } from '../data/syllabus';
+import { loadMcqPaperDraft } from '../lib/mcqDraft';
 import {
   getLatestPaperAttemptMap,
   isWiwaranaAllowedForSubject,
@@ -337,6 +338,7 @@ export function PastPaperLibrary({
         <div className="divide-y divide-white/[0.07]">
           {subjectPacks.map((pack) => {
             const latestAttempt = latestAttemptByPaperId.get(pack.id) ?? null;
+            const activeDraft = loadMcqPaperDraft(userId, pack.id, pack.totalQuestions);
             const wiwaranaCount = allowWiwarana ? Object.keys(pack.wiwaranaPaths).length : 0;
             const confirmingDelete = confirmDeleteId === pack.id;
             const isDeleting = deletingId === pack.id;
@@ -370,6 +372,16 @@ export function PastPaperLibrary({
                         </span>
                         <span className="text-white/90">
                           Wiwarana ({wiwaranaCount})
+                        </span>
+                      </>
+                    )}
+                    {activeDraft && (
+                      <>
+                        <span className="text-[#52525B]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-white/90">
+                          In progress · {activeDraft.sessionMode === 'practice' ? 'Practice' : 'Exam'}
                         </span>
                       </>
                     )}
@@ -409,7 +421,9 @@ export function PastPaperLibrary({
                     className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
                   >
                     <Play className="h-3 w-3 fill-current" />
-                    <span>{latestAttempt ? 'Retake' : 'Start Paper'}</span>
+                    <span>
+                      {activeDraft ? 'Resume' : latestAttempt ? 'Retake' : 'Start Paper'}
+                    </span>
                   </button>
 
                   {isAdmin && (

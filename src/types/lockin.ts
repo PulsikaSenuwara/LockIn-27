@@ -113,6 +113,11 @@ export interface TodoItem {
   completedAt: string | null;
 }
 
+export type McqSessionMode = 'practice' | 'exam';
+
+/** Official answer key value for a question: option 1..5 or 'ALL' (official full credit). */
+export type McqAnswerKeyValue = McqOptionNumber | 'ALL';
+
 /**
  * Metadata for an admin-uploaded image-pack Past Paper stored in private Supabase Storage (`paper-packs`).
  * Wiwarana fields are strictly Physics-only (`subject === 'physics'`).
@@ -127,8 +132,8 @@ export interface PaperPack {
   questionPaths: string[];
   /** Physics-only map of 1-based question number string ("1".."50") -> storage path ("physics/2024/wiwarana/w01.webp"). Always empty `{}` for Biology & Chemistry. */
   wiwaranaPaths: Record<string, string>;
-  /** Optional answer key map: 1-based question number string ("1".."50") -> option 1..5 */
-  answers: Record<string, McqOptionNumber> | null;
+  /** Optional answer key map: 1-based question number string ("1".."50") -> option 1..5 or 'ALL' */
+  answers: Record<string, McqAnswerKeyValue> | null;
   hasAnswers: boolean;
   /** Strictly Physics-only flag (always false for biology and chemistry) */
   hasWiwarana: boolean;

@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import type {
   ErrorTag,
   LockInBackupPayload,
+  McqAnswerKeyValue,
   McqOptionNumber,
   PaperAttempt,
   PaperPack,
@@ -91,6 +92,13 @@ function normalizeOptionNumber(value: unknown): McqOptionNumber | null {
   return null;
 }
 
+export function normalizeAnswerKeyValue(value: unknown): McqAnswerKeyValue | null {
+  if (typeof value === 'string' && value.trim().toUpperCase() === 'ALL') {
+    return 'ALL';
+  }
+  return normalizeOptionNumber(value);
+}
+
 export function sanitizeAnswersMap(
   raw: unknown,
   maxQuestionNumber: number = MAX_QUESTIONS_PER_PAPER,
@@ -106,6 +114,50 @@ export function sanitizeAnswersMap(
     }
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Sanitizes an official paper answer key map (`answers.json` or DB `paper_packs.answers`),
+ * accepting options `1..5` as well as case-insensitive `"ALL"` (normalized to `'ALL'`).
+ */
+export function sanitizeAnswerKeyMap(
+  raw: unknown,
+  maxQuestionNumber: number = MAX_QUESTIONS_PER_PAPER,
+): Record<string, McqAnswerKeyValue> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, McqAnswerKeyValue> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const qNum = Number(k);
+    if (!Number.isInteger(qNum) || qNum < 1 || qNum > maxQuestionNumber) continue;
+    const keyVal = normalizeAnswerKeyValue(v);
+    if (keyVal !== null) {
+      out[String(qNum)] = keyVal;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export type McqAnswerEvaluation =
+  | 'ungraded'
+  | 'unanswered'
+  | 'all'
+  | 'correct'
+  | 'incorrect';
+
+/**
+ * Evaluates a user's chosen option against an official answer key value.
+ * - `'ALL'` awards full credit (`'all'`) once answered (or in review).
+ */
+export function evaluateMcqAnswer(
+  chosen: McqOptionNumber | null | undefined,
+  correctKey: McqAnswerKeyValue | null | undefined,
+): McqAnswerEvaluation {
+  if (correctKey === null || correctKey === undefined) return 'ungraded';
+  if (correctKey === 'ALL') {
+    return chosen ? 'all' : 'all';
+  }
+  if (!chosen) return 'unanswered';
+  return chosen === correctKey ? 'correct' : 'incorrect';
 }
 
 /**
@@ -159,7 +211,7 @@ export interface ParsedPaperPackZip {
   questionPaths: string[];
   /** Always `{}` for Biology and Chemistry */
   wiwaranaPaths: Record<string, string>;
-  answers: Record<string, McqOptionNumber> | null;
+  answers: Record<string, McqAnswerKeyValue> | null;
   hasAnswers: boolean;
   /** Always `false` for Biology and Chemistry */
   hasWiwarana: boolean;
@@ -432,7 +484,7 @@ export async function parsePaperPackZip(params: {
   }
 
   // Validate optional answers.json if present
-  let answers: Record<string, McqOptionNumber> | null = null;
+  let answers: Record<string, McqAnswerKeyValue> | null = null;
   if (rawAnswersText !== null) {
     try {
       const parsedAnswers = JSON.parse(rawAnswersText) as Record<string, unknown>;
@@ -452,11 +504,11 @@ export async function parsePaperPackZip(params: {
         };
       }
       const rawMap = parsedAnswers.answers ?? parsedAnswers;
-      answers = sanitizeAnswersMap(rawMap, MAX_QUESTIONS_PER_PAPER);
+      answers = sanitizeAnswerKeyMap(rawMap, MAX_QUESTIONS_PER_PAPER);
       if (!answers) {
         return {
           ok: false,
-          error: 'answers.json contains no valid 1–5 integer answers.',
+          error: 'answers.json contains no valid 1–5 or "ALL" answers.',
         };
       }
     } catch {
@@ -531,7 +583,7 @@ export function normalizePaperPack(raw: Record<string, unknown>): PaperPack | nu
     Number(raw.total_questions ?? raw.totalQuestions) || rawQuestionPaths.length,
   );
 
-  const answers = sanitizeAnswersMap(raw.answers, totalQuestions);
+  const answers = sanitizeAnswerKeyMap(raw.answers, totalQuestions);
   const hasAnswers = Boolean(answers && Object.keys(answers).length > 0);
 
   const wiwaranaPaths: Record<string, string> = {};
@@ -647,7 +699,7 @@ export function gradePaperAttempt(params: {
     if (!correct) continue;
     maxScore += 1;
     const chosen = cleanAnswers[String(q)];
-    if (chosen === correct) {
+    if (correct === 'ALL' || chosen === correct) {
       score += 1;
     } else {
       wrongNumbers.push(q);

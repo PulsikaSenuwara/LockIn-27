@@ -9,6 +9,8 @@ export interface BackNavSnapshot {
   settingsOpen: boolean;
   sessionLogOpen: boolean;
   authModalOpen: boolean;
+  mcqModePickerOpen?: boolean;
+  mcqTimeUpOpen?: boolean;
   mcqSubmitSheetOpen: boolean;
   mcqJumpGridOpen: boolean;
   mcqWiwaranaOpen: boolean;
@@ -23,6 +25,8 @@ export type BackAction =
   | 'close-settings-modal'
   | 'close-session-log-modal'
   | 'close-auth-modal'
+  | 'close-mcq-mode-picker'
+  | 'close-mcq-time-up'
   | 'close-mcq-submit-sheet'
   | 'close-mcq-jump-grid'
   | 'close-mcq-wiwarana'
@@ -42,6 +46,8 @@ export const EMPTY_BACK_NAV_SNAPSHOT: BackNavSnapshot = {
   settingsOpen: false,
   sessionLogOpen: false,
   authModalOpen: false,
+  mcqModePickerOpen: false,
+  mcqTimeUpOpen: false,
   mcqSubmitSheetOpen: false,
   mcqJumpGridOpen: false,
   mcqWiwaranaOpen: false,
@@ -76,9 +82,13 @@ export function resolveBackAction(snapshot: BackNavSnapshot): BackAction {
   if (snapshot.authModalOpen) {
     return 'close-auth-modal';
   }
+  if (snapshot.mcqModePickerOpen) {
+    return 'close-mcq-mode-picker';
+  }
 
   // 1b. MCQ Mode overlays & panels
   if (snapshot.routeView === 'mcq-session') {
+    if (snapshot.mcqTimeUpOpen) return 'close-mcq-time-up';
     if (snapshot.mcqSubmitSheetOpen) return 'close-mcq-submit-sheet';
     if (snapshot.mcqJumpGridOpen) return 'close-mcq-jump-grid';
     if (snapshot.mcqWiwaranaOpen) return 'close-mcq-wiwarana';
@@ -133,6 +143,10 @@ export function predictNextBackNavSnapshot(
       return { ...snapshot, sessionLogOpen: false };
     case 'close-auth-modal':
       return { ...snapshot, authModalOpen: false };
+    case 'close-mcq-mode-picker':
+      return { ...snapshot, mcqModePickerOpen: false };
+    case 'close-mcq-time-up':
+      return { ...snapshot, mcqTimeUpOpen: false };
     case 'close-mcq-submit-sheet':
       return { ...snapshot, mcqSubmitSheetOpen: false };
     case 'close-mcq-jump-grid':
@@ -149,6 +163,7 @@ export function predictNextBackNavSnapshot(
       return {
         ...snapshot,
         routeView: snapshot.mcqReturnTo === 'papers' ? 'papers' : 'subject',
+        mcqTimeUpOpen: false,
         mcqSubmitSheetOpen: false,
         mcqJumpGridOpen: false,
         mcqWiwaranaOpen: false,

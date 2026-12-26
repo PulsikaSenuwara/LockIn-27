@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertCircle,
   ArrowLeft,
   BookOpen,
   Check,
@@ -14,6 +15,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Timer,
   X,
 } from 'lucide-react';
 import { SlideToConfirm } from './SlideToConfirm';
@@ -29,6 +31,7 @@ import {
   type McqPaperDraft,
 } from '../lib/mcqDraft';
 import {
+  evaluateMcqAnswer,
   filterReviewQuestionNumbers,
   getPhysicsWiwaranaPath,
   getPreloadQuestionIndex,
@@ -40,9 +43,10 @@ import {
   createPaperPackSignedUrl,
   createPaperPackSignedUrls,
 } from '../lib/supabase';
-import { formatMinutesHuman, formatTimerClock } from '../lib/time';
+import { formatExamCountdownClock, formatMinutesHuman } from '../lib/time';
 import type {
   McqOptionNumber,
+  McqSessionMode,
   PaperAttempt,
   PaperPack,
 } from '../types/lockin';
@@ -50,12 +54,14 @@ import type {
 import type { MutableRefObject } from 'react';
 
 export interface McqBackOverlayState {
+  timeUpOpen: boolean;
   submitSheetOpen: boolean;
   jumpGridOpen: boolean;
   wiwaranaOpen: boolean;
 }
 
 export type McqBackCommand =
+  | 'close-mcq-time-up'
   | 'close-mcq-submit-sheet'
   | 'close-mcq-jump-grid'
   | 'close-mcq-wiwarana'
@@ -64,6 +70,8 @@ export type McqBackCommand =
 interface PastPaperMcqModeProps {
   pack: PaperPack;
   userId?: string | null;
+  /** Session mode chosen via Mode Picker ('practice' or 'exam'); overridden by saved draft mode when resuming */
+  sessionMode?: McqSessionMode;
   /** Optional existing attempt to open straight in Post-Submit Review Mode */
   initialReviewAttempt?: PaperAttempt | null;
   invertImages: boolean;
@@ -81,6 +89,7 @@ const OPTIONS: readonly McqOptionNumber[] = [1, 2, 3, 4, 5] as const;
 export function PastPaperMcqMode({
   pack,
   userId = null,
+  sessionMode = 'exam',
   initialReviewAttempt = null,
   invertImages,
   onToggleInvertImages,
@@ -103,6 +112,9 @@ export function PastPaperMcqMode({
   }
   const resumedDraft = initialDraftRef.current;
 
+  const [activeSessionMode] = useState<McqSessionMode>(
+    () => resumedDraft?.sessionMode ?? sessionMode,
+  );
   const [mode, setMode] = useState<'taking' | 'review'>(
     initialReviewAttempt ? 'review' : 'taking',
   );
@@ -110,6 +122,14 @@ export function PastPaperMcqMode({
     initialReviewAttempt,
   );
   const [reviewFilter, setReviewFilter] = useState<ReviewFilterMode>('all');
+
+  const isPracticeMode = mode === 'taking' && activeSessionMode === 'practice';
+  const isExamMode = mode === 'taking' && activeSessionMode === 'exam';
+  /**
+   * Wiwarana is strictly Physics-only AND hidden during Exam Mode while taking the paper.
+   * Available in Physics Practice Mode and Physics Review Mode.
+   */
+  const canShowWiwarana = allowWiwarana && (mode === 'review' || isPracticeMode);
 
   const [currentIndex, setCurrentIndex] = useState<number>(() =>
     resumedDraft ? resumedDraft.currentIndex : 0,
@@ -121,18 +141,25 @@ export function PastPaperMcqMode({
     () => new Set(resumedDraft ? resumedDraft.flaggedNumbers : []),
   );
 
-  // Optional 2h countdown timer (plus silent elapsed tracking for study_sessions logging)
-  const [timerRunning, setTimerRunning] = useState(false);
+  // Exam Mode auto-starts 2h timer; Practice Mode silently tracks real elapsed time in background
+  const [timerRunning, setTimerRunning] = useState<boolean>(
+    () => !initialReviewAttempt && (resumedDraft?.sessionMode ?? sessionMode) === 'exam',
+  );
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(() =>
     resumedDraft ? resumedDraft.elapsedSeconds : 0,
   );
+  const [overtimeDismissed, setOvertimeDismissed] = useState<boolean>(() =>
+    Boolean(resumedDraft?.overtimeDismissed),
+  );
+  const [timeUpModalOpen, setTimeUpModalOpen] = useState(false);
+
   const sessionStartedAtRef = useRef<string>(
     resumedDraft ? resumedDraft.startedAt : new Date().toISOString(),
   );
   const lastSavedElapsedRef = useRef<number>(resumedDraft ? resumedDraft.elapsedSeconds : 0);
   const draftClearedRef = useRef<boolean>(false);
 
-  // Popovers & Physics-only Wiwarana drawer
+  // Popovers & Physics-only Wiwarana panel
   const [jumpGridOpen, setJumpGridOpen] = useState(false);
   const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
   const [submitSheetOpen, setSubmitSheetOpen] = useState(false);
@@ -165,21 +192,33 @@ export function PastPaperMcqMode({
     if (!jumpGridOpen) {
       setConfirmRestartOpen(false);
     }
-    onOverlayChange?.(jumpGridOpen || submitSheetOpen);
+    onOverlayChange?.(jumpGridOpen || submitSheetOpen || timeUpModalOpen);
     onBackStateChange?.({
+      timeUpOpen: timeUpModalOpen && isExamMode,
       submitSheetOpen: submitSheetOpen && mode === 'taking',
       jumpGridOpen,
-      wiwaranaOpen: allowWiwarana && wiwaranaOpen,
+      wiwaranaOpen: canShowWiwarana && wiwaranaOpen,
     });
     return () => {
       onOverlayChange?.(false);
       onBackStateChange?.({
+        timeUpOpen: false,
         submitSheetOpen: false,
         jumpGridOpen: false,
         wiwaranaOpen: false,
       });
     };
-  }, [allowWiwarana, jumpGridOpen, mode, onBackStateChange, onOverlayChange, submitSheetOpen, wiwaranaOpen]);
+  }, [
+    canShowWiwarana,
+    isExamMode,
+    jumpGridOpen,
+    mode,
+    onBackStateChange,
+    onOverlayChange,
+    submitSheetOpen,
+    timeUpModalOpen,
+    wiwaranaOpen,
+  ]);
 
   // Displayed 1-based question numbers (1..N in taking mode, filtered list in review mode)
   const displayedQuestionNumbers = useMemo(() => {
@@ -259,12 +298,12 @@ export function PastPaperMcqMode({
 
   // Smoothly scroll the wide below-question Wiwarana panel into view when toggled ON
   useEffect(() => {
-    if (!allowWiwarana || !wiwaranaOpen) return;
+    if (!canShowWiwarana || !wiwaranaOpen) return;
     const rafId = window.requestAnimationFrame(() => {
       wiwaranaPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [allowWiwarana, wiwaranaOpen]);
+  }, [canShowWiwarana, wiwaranaOpen]);
 
   // Background preload Q+1 image so switching to next question feels instant
   useEffect(() => {
@@ -279,24 +318,39 @@ export function PastPaperMcqMode({
     img.src = nextUrl;
   }, [currentIndex, displayedQuestionNumbers, pack.questionPaths, signedUrls]);
 
-  // Optional 2h MCQ timer + session elapsed counter (only ticks when timerRunning in taking mode)
+  // Elapsed time counter:
+  // - Practice Mode: ALWAYS ticks silently in background from open to submit (never displayed).
+  // - Exam Mode: auto-runs 2h countdown and continues into negative overtime after "Keep Going".
   useEffect(() => {
-    if (mode !== 'taking' || !timerRunning) return;
+    if (mode !== 'taking') return;
+    if (isExamMode && (!timerRunning || timeUpModalOpen)) return;
     const id = window.setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [mode, timerRunning]);
+  }, [isExamMode, mode, timeUpModalOpen, timerRunning]);
+
+  // Exam Mode: trigger non-auto-submitting Time's Up modal once when reaching 00:00:00
+  useEffect(() => {
+    if (!isExamMode || overtimeDismissed || timeUpModalOpen) return;
+    if (elapsedSeconds >= MCQ_TIMER_SECONDS) {
+      setTimeUpModalOpen(true);
+    }
+  }, [elapsedSeconds, isExamMode, overtimeDismissed, timeUpModalOpen]);
 
   // Keep latest draft snapshot in a ref for throttled timer saves and unmount/pagehide flush
   const latestDraftSnapshotRef = useRef<{
     mode: 'taking' | 'review';
+    sessionMode: McqSessionMode;
+    overtimeDismissed: boolean;
     answers: Record<string, McqOptionNumber>;
     flaggedSet: Set<number>;
     currentIndex: number;
     elapsedSeconds: number;
   }>({
     mode,
+    sessionMode: activeSessionMode,
+    overtimeDismissed,
     answers,
     flaggedSet,
     currentIndex,
@@ -304,6 +358,8 @@ export function PastPaperMcqMode({
   });
   latestDraftSnapshotRef.current = {
     mode,
+    sessionMode: activeSessionMode,
+    overtimeDismissed,
     answers,
     flaggedSet,
     currentIndex,
@@ -327,6 +383,8 @@ export function PastPaperMcqMode({
     saveMcqPaperDraft(userId, {
       version: 1,
       paperId: pack.id,
+      sessionMode: snap.sessionMode,
+      ...(snap.overtimeDismissed ? { overtimeDismissed: true } : {}),
       answers: snap.answers,
       flaggedNumbers,
       currentIndex: snap.currentIndex,
@@ -337,12 +395,12 @@ export function PastPaperMcqMode({
     lastSavedElapsedRef.current = snap.elapsedSeconds;
   }, [pack.id, userId]);
 
-  // Immediate auto-save on every answer, flag, or question navigation change
+  // Immediate auto-save on every answer, flag, overtime dismiss, or question navigation change
   useEffect(() => {
     if (mode !== 'taking') return;
     draftClearedRef.current = false;
     persistCurrentDraft();
-  }, [answers, currentIndex, flaggedSet, mode, persistCurrentDraft]);
+  }, [answers, currentIndex, flaggedSet, mode, overtimeDismissed, persistCurrentDraft]);
 
   // Throttled auto-save for the running timer (every 5s)
   useEffect(() => {
@@ -370,11 +428,26 @@ export function PastPaperMcqMode({
     };
   }, [persistCurrentDraft]);
 
+  const handleKeepGoingOvertime = useCallback(() => {
+    setOvertimeDismissed(true);
+    setTimeUpModalOpen(false);
+    setTimerRunning(true);
+  }, []);
+
+  const handleTimeUpSubmitNow = useCallback(() => {
+    setOvertimeDismissed(true);
+    setTimeUpModalOpen(false);
+    setSubmitSheetOpen(true);
+  }, []);
+
   // Register centralized Android/browser back handler for MCQ Mode overlays & safe draft-preserving exit
   useEffect(() => {
     if (!backActionRef) return;
     backActionRef.current = (cmd: McqBackCommand) => {
       switch (cmd) {
+        case 'close-mcq-time-up':
+          handleKeepGoingOvertime();
+          break;
         case 'close-mcq-submit-sheet':
           setSubmitSheetOpen(false);
           break;
@@ -394,17 +467,23 @@ export function PastPaperMcqMode({
     return () => {
       backActionRef.current = null;
     };
-  }, [backActionRef, onExit, persistCurrentDraft]);
+  }, [backActionRef, handleKeepGoingOvertime, onExit, persistCurrentDraft]);
 
   const handleSelectOption = useCallback(
     (option: McqOptionNumber) => {
       if (mode !== 'taking') return;
-      setAnswers((prev) => ({
-        ...prev,
-        [String(currentQuestionNumber)]: option,
-      }));
+      setAnswers((prev) => {
+        // Practice Mode locks a question once answered so instant feedback accuracy stays real
+        if (activeSessionMode === 'practice' && prev[String(currentQuestionNumber)] !== undefined) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [String(currentQuestionNumber)]: option,
+        };
+      });
     },
-    [currentQuestionNumber, mode],
+    [activeSessionMode, currentQuestionNumber, mode],
   );
 
   const handleToggleFlag = useCallback(() => {
@@ -432,12 +511,13 @@ export function PastPaperMcqMode({
 
   const handleSubmitConfirmed = useCallback(() => {
     setTimerRunning(false);
+    setTimeUpModalOpen(false);
     setSubmitSheetOpen(false);
     // Clear the mid-paper draft automatically once submitted via SlideToConfirm
     draftClearedRef.current = true;
     clearMcqPaperDraft(userId, pack.id);
 
-    // Use timer elapsedSeconds if timer was used, else real wall-clock delta since entering paper
+    // Log full real elapsed duration (including silent Practice Mode time and Exam Mode 2h + overtime)
     const wallSeconds = Math.max(
       1,
       Math.round((Date.now() - new Date(sessionStartedAtRef.current).getTime()) / 1000),
@@ -466,7 +546,9 @@ export function PastPaperMcqMode({
     setAnswers({});
     setFlaggedSet(new Set());
     setElapsedSeconds(0);
-    setTimerRunning(false);
+    setOvertimeDismissed(false);
+    setTimeUpModalOpen(false);
+    setTimerRunning(activeSessionMode === 'exam');
     setReviewAttempt(null);
     setReviewFilter('all');
     setCurrentIndex(0);
@@ -475,11 +557,11 @@ export function PastPaperMcqMode({
     setJumpGridOpen(false);
     setSubmitSheetOpen(false);
     setMode('taking');
-  }, [pack.id, userId]);
+  }, [activeSessionMode, pack.id, userId]);
 
   const handleRetake = handleRestartFresh;
 
-  // Keyboard shortcuts: 1-5, ArrowLeft/ArrowRight, F, Esc, and W ONLY when subject === 'physics'
+  // Keyboard shortcuts: 1-5, ArrowLeft/ArrowRight, F, Esc, and W ONLY when Physics & Wiwarana allowed
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -494,6 +576,11 @@ export function PastPaperMcqMode({
       }
 
       if (e.key === 'Escape') {
+        if (timeUpModalOpen) {
+          e.preventDefault();
+          handleKeepGoingOvertime();
+          return;
+        }
         if (submitSheetOpen) {
           e.preventDefault();
           setSubmitSheetOpen(false);
@@ -504,7 +591,7 @@ export function PastPaperMcqMode({
           setJumpGridOpen(false);
           return;
         }
-        if (allowWiwarana && wiwaranaOpen) {
+        if (canShowWiwarana && wiwaranaOpen) {
           e.preventDefault();
           setWiwaranaOpen(false);
           return;
@@ -512,7 +599,7 @@ export function PastPaperMcqMode({
         return;
       }
 
-      if (submitSheetOpen) return;
+      if (submitSheetOpen || timeUpModalOpen) return;
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -537,8 +624,8 @@ export function PastPaperMcqMode({
         return;
       }
 
-      // STRICT PHYSICS-ONLY SHORTCUT: `W` is completely ignored for Biology and Chemistry
-      if (allowWiwarana && (e.key === 'w' || e.key === 'W')) {
+      // STRICT PHYSICS-ONLY & NON-EXAM SHORTCUT: `W` is completely ignored for Bio/Chem and during Exam Mode
+      if (canShowWiwarana && (e.key === 'w' || e.key === 'W')) {
         e.preventDefault();
         setWiwaranaOpen((prev) => !prev);
       }
@@ -547,7 +634,8 @@ export function PastPaperMcqMode({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    allowWiwarana,
+    canShowWiwarana,
+    handleKeepGoingOvertime,
     handleNext,
     handlePrev,
     handleSelectOption,
@@ -555,23 +643,43 @@ export function PastPaperMcqMode({
     jumpGridOpen,
     mode,
     submitSheetOpen,
+    timeUpModalOpen,
     wiwaranaOpen,
   ]);
 
   const answeredCount = Object.keys(answers).length;
-  const remainingTimerSeconds = Math.max(0, MCQ_TIMER_SECONDS - elapsedSeconds);
+  const remainingExamSeconds = MCQ_TIMER_SECONDS - elapsedSeconds;
+  const isExamOvertime = isExamMode && remainingExamSeconds < 0;
+
   const currentChosenOption =
     mode === 'review' && reviewAttempt
       ? reviewAttempt.answers[String(currentQuestionNumber)] ?? null
       : answers[String(currentQuestionNumber)] ?? null;
-  const currentCorrectOption =
-    mode === 'review' && pack.hasAnswers && pack.answers
+  const currentAnswerKeyValue =
+    pack.hasAnswers && pack.answers
       ? pack.answers[String(currentQuestionNumber)] ?? null
       : null;
+
+  // Color feedback is ONLY active in Review Mode OR Practice Mode after answering (NEVER in Exam Mode while taking)
+  const isCurrentLockedInPractice = isPracticeMode && currentChosenOption !== null;
+  const showCurrentFeedback =
+    mode === 'review' || (isPracticeMode && currentChosenOption !== null);
+  const currentEvaluation = showCurrentFeedback
+    ? evaluateMcqAnswer(currentChosenOption, currentAnswerKeyValue)
+    : 'ungraded';
+  const showJumpGridFeedbackColors =
+    (mode === 'review' && Boolean(reviewAttempt?.graded)) ||
+    (isPracticeMode && pack.hasAnswers);
+
   const isCurrentFlagged =
     mode === 'review' && reviewAttempt
       ? reviewAttempt.flaggedNumbers.includes(currentQuestionNumber)
       : flaggedSet.has(currentQuestionNumber);
+
+  const reviewSkippedCount =
+    mode === 'review' && reviewAttempt
+      ? Math.max(0, pack.totalQuestions - Object.keys(reviewAttempt.answers).length)
+      : 0;
 
   const imageFilterStyle = invertImages
     ? { filter: 'invert(1) hue-rotate(180deg)' }
@@ -582,6 +690,7 @@ export function PastPaperMcqMode({
       data-testid="past-paper-mcq-mode"
       data-subject={pack.subject}
       data-mode={mode}
+      data-session-mode={activeSessionMode}
       className="mcq-portal-root"
     >
       {/* Row 1 — Top Fullscreen Chrome (flex-shrink: 0, NO Wiwarana button here, safe-area top inset) */}
@@ -617,22 +726,31 @@ export function PastPaperMcqMode({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {/* Optional 2h MCQ Timer (active taking mode only, zero timezone text) */}
-          {mode === 'taking' && (
+          {/* Exam Mode ONLY: auto-starting 2h countdown + red/rose negative overtime (completely omitted in Practice Mode) */}
+          {isExamMode && (
             <button
               type="button"
+              data-testid="mcq-exam-timer"
               onClick={() => {
                 setTimerRunning((prev) => {
                   if (prev) persistCurrentDraft();
                   return !prev;
                 });
               }}
-              aria-label={timerRunning ? 'Pause 2 hour timer' : 'Start 2 hour timer'}
-              title={timerRunning ? 'Pause timer' : 'Start / resume 2h timer'}
+              aria-label={timerRunning ? 'Pause exam timer' : 'Resume exam timer'}
+              title={
+                isExamOvertime
+                  ? 'Overtime running (click to pause/resume)'
+                  : timerRunning
+                    ? 'Pause exam timer'
+                    : 'Resume exam timer'
+              }
               className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-2.5 font-mono text-xs tabular-nums transition-colors duration-[180ms] sm:px-3 ${
-                timerRunning
-                  ? 'border-white/35 bg-white/12 text-white'
-                  : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
+                isExamOvertime
+                  ? 'border-rose-400/50 bg-rose-500/15 text-rose-200 hover:border-rose-400/70'
+                  : timerRunning
+                    ? 'border-white/35 bg-white/12 text-white'
+                    : 'border-white/12 bg-white/[0.03] text-[#A1A1AA] hover:border-white/25 hover:text-white'
               }`}
             >
               {timerRunning ? (
@@ -640,7 +758,7 @@ export function PastPaperMcqMode({
               ) : (
                 <Play className="h-3 w-3 fill-current" />
               )}
-              <span>{formatTimerClock(remainingTimerSeconds)}</span>
+              <span>{formatExamCountdownClock(remainingExamSeconds)}</span>
             </button>
           )}
 
@@ -687,13 +805,37 @@ export function PastPaperMcqMode({
           data-testid="mcq-review-bar"
           className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0B0B0F] px-4 py-2.5 sm:px-6"
         >
-          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
             <span className="font-semibold text-white">
               {reviewAttempt.graded &&
               reviewAttempt.score !== null &&
               reviewAttempt.maxScore !== null
                 ? `Score: ${reviewAttempt.score} / ${reviewAttempt.maxScore} (${reviewAttempt.accuracyPercent ?? 0}%)`
                 : 'Completed · Ungraded'}
+            </span>
+            {reviewAttempt.graded && (
+              <>
+                <span className="text-[#52525B]" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  className={
+                    reviewAttempt.wrongNumbers.length > 0 ? 'text-rose-300' : 'text-emerald-300'
+                  }
+                >
+                  Wrong: {reviewAttempt.wrongNumbers.length}
+                </span>
+              </>
+            )}
+            <span className="text-[#52525B]" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-[#A1A1AA]">Skipped: {reviewSkippedCount}</span>
+            <span className="text-[#52525B]" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-[#A1A1AA]">
+              Flagged: {reviewAttempt.flaggedNumbers.length}
             </span>
             <span className="text-[#52525B]" aria-hidden="true">
               ·
@@ -831,50 +973,95 @@ export function PastPaperMcqMode({
                   )}
                 </div>
 
-                {/* Review Mode Answer Comparison Strip */}
-                {mode === 'review' && (
-                  <div className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs">
-                    <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                {/* Instant Practice Mode Feedback OR Post-Submit Review Answer Comparison Strip */}
+                {showCurrentFeedback && (
+                  <div
+                    data-testid="mcq-feedback-strip"
+                    className={`flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+                      currentEvaluation === 'correct' || currentEvaluation === 'all'
+                        ? 'border-emerald-400/35 bg-emerald-500/[0.08]'
+                        : currentEvaluation === 'incorrect' || currentEvaluation === 'unanswered'
+                          ? 'border-rose-400/35 bg-rose-500/[0.08]'
+                          : 'border-white/10 bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                      {currentEvaluation === 'all' ? (
+                        <span
+                          data-testid="mcq-feedback-badge"
+                          className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200"
+                        >
+                          <Check className="h-3 w-3" strokeWidth={2.8} />
+                          <span>Official: ALL (Full credit awarded)</span>
+                        </span>
+                      ) : currentEvaluation === 'correct' ? (
+                        <span
+                          data-testid="mcq-feedback-badge"
+                          className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200"
+                        >
+                          <Check className="h-3 w-3" strokeWidth={2.8} />
+                          <span>Correct</span>
+                        </span>
+                      ) : currentEvaluation === 'incorrect' ? (
+                        <span
+                          data-testid="mcq-feedback-badge"
+                          className="inline-flex items-center gap-1 rounded-full border border-rose-400/50 bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-rose-200"
+                        >
+                          <X className="h-3 w-3" strokeWidth={2.8} />
+                          <span>Incorrect</span>
+                        </span>
+                      ) : currentEvaluation === 'unanswered' ? (
+                        <span
+                          data-testid="mcq-feedback-badge"
+                          className="inline-flex items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-200"
+                        >
+                          <span>Skipped</span>
+                        </span>
+                      ) : null}
+
                       <span className="text-[#A1A1AA]">
                         Your choice:{' '}
                         <strong className="font-mono text-white">
                           {currentChosenOption ? `(${currentChosenOption})` : 'Skipped'}
                         </strong>
                       </span>
-                      {currentCorrectOption !== null && (
+
+                      {currentAnswerKeyValue !== null && currentAnswerKeyValue !== 'ALL' && (
                         <span className="text-[#A1A1AA]">
                           Answer key:{' '}
-                          <strong className="font-mono text-white">
-                            ({currentCorrectOption})
+                          <strong className="font-mono text-emerald-300">
+                            ({currentAnswerKeyValue})
                           </strong>
                         </span>
                       )}
+
+                      {currentEvaluation === 'ungraded' && (
+                        <span className="text-[#71717A]">Ungraded pack</span>
+                      )}
                     </div>
 
-                    {currentCorrectOption !== null && (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                          currentChosenOption === currentCorrectOption
-                            ? 'border-white/50 bg-white text-[#0A0A0C]'
-                            : 'border-white/20 bg-white/[0.06] text-[#D4D4D8]'
+                    {/* STRICT PHYSICS-ONLY Practice Mode instant Wiwarana prompt after answering */}
+                    {canShowWiwarana && isPracticeMode && (
+                      <button
+                        type="button"
+                        data-testid="practice-view-wiwarana-button"
+                        onClick={() => setWiwaranaOpen((prev) => !prev)}
+                        className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors duration-150 ${
+                          wiwaranaOpen
+                            ? 'border-white/25 bg-white/12 text-white hover:bg-white/18'
+                            : 'border-white bg-white text-[#0A0A0C] hover:bg-[#E4E4E7]'
                         }`}
                       >
-                        {currentChosenOption === currentCorrectOption ? (
-                          <>
-                            <Check className="h-3 w-3" strokeWidth={2.8} />
-                            <span>Correct</span>
-                          </>
-                        ) : (
-                          <span>Incorrect</span>
-                        )}
-                      </span>
+                        <BookOpen className="h-3.5 w-3.5" />
+                        <span>{wiwaranaOpen ? 'Hide Wiwarana' : 'View Wiwarana'}</span>
+                      </button>
                     )}
                   </div>
                 )}
 
-                {/* STRICT PHYSICS-ONLY WIDE WIWARANA PANEL DIRECTLY BELOW QUESTION (Never mounted for Bio/Chem) */}
+                {/* STRICT PHYSICS-ONLY WIDE WIWARANA PANEL DIRECTLY BELOW QUESTION (Never mounted for Bio/Chem or Exam Mode taking) */}
                 <AnimatePresence initial={false}>
-                  {allowWiwarana && wiwaranaOpen && (
+                  {canShowWiwarana && wiwaranaOpen && (
                     <motion.section
                       ref={wiwaranaPanelRef}
                       key="physics-wiwarana-below-panel"
@@ -991,18 +1178,42 @@ export function PastPaperMcqMode({
               {Array.from({ length: pack.totalQuestions }, (_, idx) => {
                 const qNum = idx + 1;
                 const isCurrent = qNum === currentQuestionNumber;
-                const isAnswered =
+                const qChosen =
                   mode === 'review' && reviewAttempt
-                    ? Boolean(reviewAttempt.answers[String(qNum)])
-                    : Boolean(answers[String(qNum)]);
+                    ? reviewAttempt.answers[String(qNum)] ?? null
+                    : answers[String(qNum)] ?? null;
+                const isAnswered = qChosen !== null;
                 const isFlagged =
                   mode === 'review' && reviewAttempt
                     ? reviewAttempt.flaggedNumbers.includes(qNum)
                     : flaggedSet.has(qNum);
-                const isWrong =
-                  mode === 'review' && reviewAttempt
-                    ? reviewAttempt.wrongNumbers.includes(qNum)
-                    : false;
+
+                const qKey =
+                  showJumpGridFeedbackColors && pack.hasAnswers && pack.answers
+                    ? pack.answers[String(qNum)] ?? null
+                    : null;
+                const qEval =
+                  showJumpGridFeedbackColors && (mode === 'review' || isAnswered)
+                    ? evaluateMcqAnswer(qChosen, qKey)
+                    : 'ungraded';
+
+                const isTileGreen = qEval === 'correct' || qEval === 'all';
+                const isTileRed =
+                  qEval === 'incorrect' || (mode === 'review' && qEval === 'unanswered');
+
+                const tileClass = isCurrent
+                  ? isTileGreen
+                    ? 'border-emerald-300 bg-emerald-400 font-bold text-[#050507] ring-2 ring-emerald-400/40'
+                    : isTileRed
+                      ? 'border-rose-300 bg-rose-500 font-bold text-white ring-2 ring-rose-400/40'
+                      : 'border-white bg-white font-bold text-[#0A0A0C]'
+                  : isTileGreen
+                    ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:border-emerald-300'
+                    : isTileRed
+                      ? 'border-rose-400/50 bg-rose-500/20 text-rose-200 hover:border-rose-300'
+                      : isAnswered
+                        ? 'border-white/28 bg-white/14 text-white'
+                        : 'border-white/10 bg-white/[0.02] text-[#71717A] hover:border-white/25 hover:text-white';
 
                 return (
                   <button
@@ -1018,22 +1229,14 @@ export function PastPaperMcqMode({
                       }
                       setJumpGridOpen(false);
                     }}
-                    className={`relative flex h-8 items-center justify-center rounded-lg border font-mono text-[11px] tabular-nums transition-colors duration-150 ${
-                      isCurrent
-                        ? 'border-white bg-white font-bold text-[#0A0A0C]'
-                        : isWrong
-                          ? 'border-white/30 border-dashed bg-white/[0.06] text-[#E4E4E7]'
-                          : isAnswered
-                            ? 'border-white/28 bg-white/14 text-white'
-                            : 'border-white/10 bg-white/[0.02] text-[#71717A] hover:border-white/25 hover:text-white'
-                    }`}
+                    className={`relative flex h-8 items-center justify-center rounded-lg border font-mono text-[11px] tabular-nums transition-colors duration-150 ${tileClass}`}
                   >
                     {qNum}
                     {isFlagged && (
                       <span
                         aria-label="Flagged"
                         className={`absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full ${
-                          isCurrent ? 'bg-[#0A0A0C]' : 'bg-white'
+                          isCurrent && !isTileRed ? 'bg-[#0A0A0C]' : 'bg-white'
                         }`}
                       />
                     )}
@@ -1048,10 +1251,23 @@ export function PastPaperMcqMode({
                   <span className="h-2.5 w-2.5 rounded bg-white" />
                   Current
                 </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2.5 w-2.5 rounded border border-white/28 bg-white/14" />
-                  Answered
-                </span>
+                {showJumpGridFeedbackColors ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2.5 w-2.5 rounded border border-emerald-400/60 bg-emerald-500/30" />
+                      Correct
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-2.5 w-2.5 rounded border border-rose-400/60 bg-rose-500/30" />
+                      Incorrect
+                    </span>
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded border border-white/28 bg-white/14" />
+                    Answered
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1">
                   <span className="h-1.5 w-1.5 rounded-full bg-white" />
                   Flagged
@@ -1119,13 +1335,32 @@ export function PastPaperMcqMode({
             >
               {OPTIONS.map((opt) => {
                 const selected = currentChosenOption === opt;
-                const isCorrectInReview =
-                  mode === 'review' && currentCorrectOption === opt;
-                const isWrongSelectedInReview =
-                  mode === 'review' &&
-                  selected &&
-                  currentCorrectOption !== null &&
-                  currentCorrectOption !== opt;
+                const optionLocked = mode === 'review' || isCurrentLockedInPractice;
+                const hasColorKey = showCurrentFeedback && currentAnswerKeyValue !== null;
+
+                let pillClass: string;
+                if (hasColorKey) {
+                  if (currentAnswerKeyValue === 'ALL') {
+                    pillClass = selected
+                      ? 'border-emerald-400 bg-emerald-500 text-[#050507] ring-2 ring-emerald-400/40'
+                      : 'border-white/14 bg-white/[0.03] text-[#71717A]';
+                  } else if (selected && opt === currentAnswerKeyValue) {
+                    pillClass =
+                      'border-emerald-400 bg-emerald-500 text-[#050507] ring-2 ring-emerald-400/40';
+                  } else if (selected && opt !== currentAnswerKeyValue) {
+                    pillClass =
+                      'border-rose-400 bg-rose-500 text-white ring-2 ring-rose-400/40';
+                  } else if (!selected && opt === currentAnswerKeyValue) {
+                    pillClass =
+                      'border-emerald-400 bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40';
+                  } else {
+                    pillClass = 'border-white/14 bg-white/[0.03] text-[#71717A]';
+                  }
+                } else {
+                  pillClass = selected
+                    ? 'border-white bg-white text-[#0A0A0C] ring-2 ring-white/35'
+                    : 'border-white/22 bg-white/[0.06] text-white hover:border-white/45 hover:bg-white/[0.12] disabled:hover:border-white/22 disabled:hover:bg-white/[0.06]';
+                }
 
                 return (
                   <button
@@ -1133,17 +1368,9 @@ export function PastPaperMcqMode({
                     type="button"
                     role="radio"
                     aria-checked={selected}
-                    disabled={mode === 'review'}
+                    disabled={optionLocked}
                     onClick={() => handleSelectOption(opt)}
-                    className={`flex h-10 w-10 items-center justify-center rounded-full border font-mono text-sm font-semibold tabular-nums transition-colors duration-150 sm:h-11 sm:w-11 ${
-                      isCorrectInReview
-                        ? 'border-white bg-white text-[#0A0A0C]'
-                        : isWrongSelectedInReview
-                          ? 'border-white/45 border-dashed bg-white/15 text-white line-through'
-                          : selected
-                            ? 'border-white bg-white text-[#0A0A0C] ring-2 ring-white/35'
-                            : 'border-white/22 bg-white/[0.06] text-white hover:border-white/45 hover:bg-white/[0.12] disabled:hover:border-white/22 disabled:hover:bg-white/[0.06]'
-                    }`}
+                    className={`flex h-10 w-10 items-center justify-center rounded-full border font-mono text-sm font-semibold tabular-nums transition-colors duration-150 sm:h-11 sm:w-11 ${pillClass}`}
                   >
                     {opt}
                   </button>
@@ -1200,8 +1427,8 @@ export function PastPaperMcqMode({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2">
-              {/* STRICT PHYSICS-ONLY WIWARANA TOGGLE (Bottom bar only; never rendered for Bio/Chem) */}
-              {allowWiwarana && (
+              {/* STRICT PHYSICS-ONLY WIWARANA TOGGLE (Hidden in Exam Mode taking & never rendered for Bio/Chem) */}
+              {canShowWiwarana && (
                 <button
                   type="button"
                   data-testid="physics-wiwarana-button"
@@ -1279,6 +1506,64 @@ export function PastPaperMcqMode({
             <p className="mt-3 text-center text-[11px] text-[#71717A]">
               Elapsed time will also be logged to your {meta.name} study hours.
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Exam Mode 2-Hour Time's Up Modal — NEVER auto-submits; lets user Submit Now or Keep Going in negative overtime */}
+      {timeUpModalOpen && isExamMode && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mcq-time-up-title"
+          data-testid="mcq-time-up-modal"
+          className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80"
+        >
+          <div className="w-full max-w-md rounded-[26px] border border-white/14 bg-[#0B0B0E] p-6 shadow-[0_24px_80px_rgba(0,0,0,0.9)]">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-400/35 bg-rose-500/15 text-rose-200">
+                <Timer className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-rose-300">
+                  00:00:00 · Time&apos;s Up
+                </p>
+                <h2
+                  id="mcq-time-up-title"
+                  className="mt-1 text-lg font-bold tracking-tight text-white"
+                >
+                  2 Hours Complete
+                </h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#A1A1AA]">
+                  Your 2-hour exam clock has finished ({answeredCount} of {pack.totalQuestions}{' '}
+                  answered). Submit now to view your results, or keep going in overtime.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5 text-[11px] text-[#A1A1AA]">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#D4D4D8]" />
+              <span>Your paper is not auto-submitted. Full elapsed time is logged on finish.</span>
+            </div>
+
+            <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                data-testid="mcq-time-up-submit-btn"
+                onClick={handleTimeUpSubmitNow}
+                className="inline-flex h-11 items-center justify-center rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors hover:bg-[#E4E4E7]"
+              >
+                Submit Now
+              </button>
+              <button
+                type="button"
+                data-testid="mcq-time-up-keep-going-btn"
+                onClick={handleKeepGoingOvertime}
+                className="inline-flex h-11 items-center justify-center rounded-full border border-white/16 bg-white/[0.04] px-4 text-xs font-semibold text-white transition-colors hover:border-white/35 hover:bg-white/[0.09]"
+              >
+                Keep Going
+              </button>
+            </div>
           </div>
         </div>
       )}

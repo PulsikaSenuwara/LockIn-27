@@ -14,6 +14,7 @@ import {
   type McqBackOverlayState,
 } from './components/PastPaperMcqMode';
 import { FirstLoginMediumModal } from './components/FirstLoginMediumModal';
+import { McqModePickerModal } from './components/McqModePickerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StudySessionsLogModal } from './components/StudySessionsLogModal';
 import { AuthScreen } from './components/AuthScreen';
@@ -37,6 +38,7 @@ import {
   shouldArmHistoryGuard,
   type BackNavSnapshot,
 } from './lib/backNavigation';
+import { loadMcqPaperDraft } from './lib/mcqDraft';
 import {
   navigateWithSweep as runUnifiedSweep,
   subscribeSweepState,
@@ -69,6 +71,7 @@ import type {
   AppSettings,
   AudioSourceMode,
   LockInStoreState,
+  McqSessionMode,
   MistakeEntry,
   PaperAttempt,
   PaperPack,
@@ -89,6 +92,7 @@ type RouteState =
       view: 'mcq-session';
       subject: SubjectId;
       pack: PaperPack;
+      sessionMode: McqSessionMode;
       reviewAttempt: PaperAttempt | null;
       returnTo: 'subject' | 'papers';
     };
@@ -113,7 +117,13 @@ export default function App() {
   const [continuedOffline, setContinuedOffline] = useState(false);
   const [isSweeping, setIsSweeping] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const [pendingPaperLaunch, setPendingPaperLaunch] = useState<{
+    pack: PaperPack;
+    returnTo: 'subject' | 'papers';
+    sourceEl: Element | null;
+  } | null>(null);
   const [mcqBackState, setMcqBackState] = useState<McqBackOverlayState>({
+    timeUpOpen: false,
     submitSheetOpen: false,
     jumpGridOpen: false,
     wiwaranaOpen: false,
@@ -724,6 +734,32 @@ export default function App() {
     [navigateBackToView, updateSlice],
   );
 
+  const handleRequestStartPaper = useCallback(
+    (pack: PaperPack, returnTo: 'subject' | 'papers', sourceEl: Element | null) => {
+      const existingDraft = loadMcqPaperDraft(
+        supabaseAuth.user?.id ?? null,
+        pack.id,
+        pack.totalQuestions,
+      );
+      if (existingDraft) {
+        navigateWithSweep(
+          {
+            view: 'mcq-session',
+            subject: pack.subject,
+            pack,
+            sessionMode: existingDraft.sessionMode ?? 'exam',
+            reviewAttempt: null,
+            returnTo,
+          },
+          sourceEl,
+        );
+        return;
+      }
+      setPendingPaperLaunch({ pack, returnTo, sourceEl });
+    },
+    [navigateWithSweep, supabaseAuth.user?.id],
+  );
+
   // Centralized Android / browser back-navigation state snapshot
   const backNavSnapshot: BackNavSnapshot = {
     routeView: route.view,
@@ -732,6 +768,8 @@ export default function App() {
     settingsOpen,
     sessionLogOpen,
     authModalOpen: authScreenManualOpen,
+    mcqModePickerOpen: Boolean(pendingPaperLaunch),
+    mcqTimeUpOpen: route.view === 'mcq-session' && mcqBackState.timeUpOpen,
     mcqSubmitSheetOpen: route.view === 'mcq-session' && mcqBackState.submitSheetOpen,
     mcqJumpGridOpen: route.view === 'mcq-session' && mcqBackState.jumpGridOpen,
     mcqWiwaranaOpen: route.view === 'mcq-session' && mcqBackState.wiwaranaOpen,
@@ -771,6 +809,10 @@ export default function App() {
       case 'close-auth-modal':
         setAuthScreenManualOpen(false);
         break;
+      case 'close-mcq-mode-picker':
+        setPendingPaperLaunch(null);
+        break;
+      case 'close-mcq-time-up':
       case 'close-mcq-submit-sheet':
       case 'close-mcq-jump-grid':
       case 'close-mcq-wiwarana':
@@ -1022,16 +1064,7 @@ export default function App() {
                   navigateWithSweep({ view: 'papers', subject: route.subject }, sourceEl)
                 }
                 onStartPaper={(pack, sourceEl) =>
-                  navigateWithSweep(
-                    {
-                      view: 'mcq-session',
-                      subject: pack.subject,
-                      pack,
-                      reviewAttempt: null,
-                      returnTo: 'subject',
-                    },
-                    sourceEl,
-                  )
+                  handleRequestStartPaper(pack, 'subject', sourceEl)
                 }
                 onReviewPaper={(pack, attempt, sourceEl) =>
                   navigateWithSweep(
@@ -1039,6 +1072,7 @@ export default function App() {
                       view: 'mcq-session',
                       subject: pack.subject,
                       pack,
+                      sessionMode: 'exam',
                       reviewAttempt: attempt,
                       returnTo: 'subject',
                     },
@@ -1080,16 +1114,7 @@ export default function App() {
                   setSettingsOpen(true);
                 }}
                 onStartPaper={(pack, sourceEl) =>
-                  navigateWithSweep(
-                    {
-                      view: 'mcq-session',
-                      subject: pack.subject,
-                      pack,
-                      reviewAttempt: null,
-                      returnTo: 'papers',
-                    },
-                    sourceEl,
-                  )
+                  handleRequestStartPaper(pack, 'papers', sourceEl)
                 }
                 onReviewPaper={(pack, attempt, sourceEl) =>
                   navigateWithSweep(
@@ -1097,6 +1122,7 @@ export default function App() {
                       view: 'mcq-session',
                       subject: pack.subject,
                       pack,
+                      sessionMode: 'exam',
                       reviewAttempt: attempt,
                       returnTo: 'papers',
                     },
@@ -1149,6 +1175,7 @@ export default function App() {
               <PastPaperMcqMode
                 pack={route.pack}
                 userId={supabaseAuth.user?.id ?? null}
+                sessionMode={route.sessionMode}
                 initialReviewAttempt={route.reviewAttempt}
                 invertImages={store.app_settings.mcqInvertImages}
                 onToggleInvertImages={() =>
@@ -1170,6 +1197,28 @@ export default function App() {
             )}
           </div>
         )}
+
+        {/* Practice Mode vs Exam Mode chooser modal before opening fullscreen MCQ Mode */}
+        <McqModePickerModal
+          pack={pendingPaperLaunch?.pack ?? null}
+          onClose={() => setPendingPaperLaunch(null)}
+          onSelectMode={(selectedMode, buttonEl) => {
+            if (!pendingPaperLaunch) return;
+            const { pack, returnTo, sourceEl } = pendingPaperLaunch;
+            setPendingPaperLaunch(null);
+            navigateWithSweep(
+              {
+                view: 'mcq-session',
+                subject: pack.subject,
+                pack,
+                sessionMode: selectedMode,
+                reviewAttempt: null,
+                returnTo,
+              },
+              buttonEl ?? sourceEl,
+            );
+          }}
+        />
 
         {/* First-open / first-login topicMedium picker modal */}
         <FirstLoginMediumModal

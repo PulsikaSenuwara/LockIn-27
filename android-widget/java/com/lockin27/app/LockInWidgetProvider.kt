@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -18,12 +19,13 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /**
- * Pure-monochrome native Android Home Screen Widget for LockIn 27.
+ * Pure-monochrome Bento Grid native Android Home Screen Widget for LockIn 27.
  * - Renders live SharedPreferences payloads pushed directly from the app with zero network wait.
  * - Always computes the permanent 2027-08-03 countdown locally in Asia/Colombo (+05:30)
- *   so days remaining stays accurate even completely offline.
+ *   so days remaining stays accurate even completely offline (zero visible timezone labels).
  * - Performs background refreshes against https://lockin27.vercel.app/api/widget-summary using
  *   Authorization: Bearer and falls back cleanly to the last cached payload on any network error.
  */
@@ -107,6 +109,10 @@ class LockInWidgetProvider : AppWidgetProvider() {
         private const val MS_PER_DAY = 24L * 60L * 60L * 1000L
         private const val LOCAL_PUSH_DEBOUNCE_MS = 4000L
 
+        private val COLOR_LEADER_WHITE = Color.parseColor("#FFFFFF")
+        private val COLOR_SECONDARY_SILVER = Color.parseColor("#D4D4D8")
+        private val COLOR_ZERO_MUTED = Color.parseColor("#A1A1AA")
+
         private val executor = Executors.newSingleThreadExecutor()
 
         /**
@@ -155,8 +161,53 @@ class LockInWidgetProvider : AppWidgetProvider() {
             )
         }
 
+        private fun formatHoursMinutes(totalMinutes: Int): String {
+            val safe = maxOf(0, totalMinutes)
+            val hours = safe / 60
+            val mins = safe % 60
+            return "${hours}h ${mins}m"
+        }
+
         private fun isValidSummaryObject(json: JSONObject): Boolean {
             return json.has("todayTotalFormatted") || json.has("daysLeft")
+        }
+
+        private fun bindSubjectTile(
+            views: RemoteViews,
+            durationViewId: Int,
+            leadBarId: Int,
+            secondaryBarId: Int,
+            minutes: Int,
+            formatted: String,
+            totalTodayMinutes: Int,
+            maxSubjectMinutes: Int
+        ) {
+            val safeMins = maxOf(0, minutes)
+            val isLeader = maxSubjectMinutes > 0 && safeMins == maxSubjectMinutes
+            val progressPct = if (totalTodayMinutes > 0 && safeMins > 0) {
+                ((safeMins * 100.0) / totalTodayMinutes).roundToInt().coerceIn(4, 100)
+            } else {
+                0
+            }
+
+            val textColor = when {
+                isLeader -> COLOR_LEADER_WHITE
+                safeMins > 0 -> COLOR_SECONDARY_SILVER
+                else -> COLOR_ZERO_MUTED
+            }
+
+            views.setTextViewText(durationViewId, formatted)
+            views.setTextColor(durationViewId, textColor)
+
+            if (isLeader) {
+                views.setViewVisibility(leadBarId, View.VISIBLE)
+                views.setViewVisibility(secondaryBarId, View.GONE)
+                views.setProgressBar(leadBarId, 100, progressPct, false)
+            } else {
+                views.setViewVisibility(leadBarId, View.GONE)
+                views.setViewVisibility(secondaryBarId, View.VISIBLE)
+                views.setProgressBar(secondaryBarId, 100, progressPct, false)
+            }
         }
 
         private fun renderWidgets(
@@ -190,45 +241,61 @@ class LockInWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
 
-            // Always render live offline-accurate countdown to 2027-08-03
+            // Always render live offline-accurate countdown to 2027-08-03 silently in Asia/Colombo
             val liveDaysLeft = computeDaysUntilExamColombo()
             views.setTextViewText(R.id.widget_days_left, liveDaysLeft.toString())
 
             if (summary == null) {
-                views.setTextViewText(R.id.widget_today_total, "0h 0m today")
-                views.setTextViewText(R.id.widget_bio_pill, "BIO 0h 0m")
-                views.setTextViewText(R.id.widget_chem_pill, "CHEM 0h 0m")
-                views.setTextViewText(R.id.widget_phys_pill, "PHYS 0h 0m")
+                views.setTextViewText(R.id.widget_today_total, "0h 0m")
                 views.setTextViewText(
-                    R.id.widget_next_todo,
-                    if (hasToken) "Open LockIn 27 to sync" else "Open LockIn 27 to get started"
+                    R.id.widget_month_streak,
+                    if (hasToken) "Tap to sync" else "Tap to open"
+                )
+                bindSubjectTile(
+                    views,
+                    R.id.widget_bio_duration,
+                    R.id.widget_bio_progress_lead,
+                    R.id.widget_bio_progress_secondary,
+                    0,
+                    "0h 0m",
+                    0,
+                    0
+                )
+                bindSubjectTile(
+                    views,
+                    R.id.widget_chem_duration,
+                    R.id.widget_chem_progress_lead,
+                    R.id.widget_chem_progress_secondary,
+                    0,
+                    "0h 0m",
+                    0,
+                    0
+                )
+                bindSubjectTile(
+                    views,
+                    R.id.widget_phys_duration,
+                    R.id.widget_phys_progress_lead,
+                    R.id.widget_phys_progress_secondary,
+                    0,
+                    "0h 0m",
+                    0,
+                    0
                 )
                 return views
             }
 
+            val todayColombo = getTodayColomboDateKey()
             val cachedDateKey = summary.optString("todayDateKey", "")
-            val isSameColomboDay =
-                cachedDateKey.isEmpty() || cachedDateKey == getTodayColomboDateKey()
+            val isSameColomboDay = cachedDateKey.isEmpty() || cachedDateKey == todayColombo
+            val isSameColomboMonth =
+                cachedDateKey.length < 7 || cachedDateKey.substring(0, 7) == todayColombo.substring(0, 7)
 
-            val todayTotal = if (isSameColomboDay) {
-                summary.optString("todayTotalFormatted", "0h 0m")
-            } else {
-                "0h 0m"
-            }
-            val streakDays = summary.optInt("streakDays", 0)
-            val coveragePercent = summary.optInt("coveragePercent", 0)
-            val monthTotal = summary.optString("monthTotalFormatted", "")
-
-            val topRightText = if (streakDays > 0) {
-                "$todayTotal today · ${streakDays}d"
-            } else {
-                "$todayTotal today"
-            }
-            views.setTextViewText(R.id.widget_today_total, topRightText)
-
-            var bioText = "BIO 0h 0m"
-            var chemText = "CHEM 0h 0m"
-            var physText = "PHYS 0h 0m"
+            var bioMins = 0
+            var chemMins = 0
+            var physMins = 0
+            var bioFormatted = "0h 0m"
+            var chemFormatted = "0h 0m"
+            var physFormatted = "0h 0m"
 
             if (isSameColomboDay) {
                 val subjects = summary.optJSONArray("subjects")
@@ -236,41 +303,79 @@ class LockInWidgetProvider : AppWidgetProvider() {
                     for (i in 0 until subjects.length()) {
                         val obj = subjects.optJSONObject(i) ?: continue
                         val code = obj.optString("code", "")
-                        val formatted = obj.optString("formatted", "0h 0m")
+                        val mins = maxOf(0, obj.optInt("minutes", 0))
+                        val formatted = obj.optString("formatted", "").ifEmpty { formatHoursMinutes(mins) }
                         when (code) {
-                            "BIO" -> bioText = "BIO $formatted"
-                            "CHEM" -> chemText = "CHEM $formatted"
-                            "PHYS" -> physText = "PHYS $formatted"
+                            "BIO" -> {
+                                bioMins = mins
+                                bioFormatted = formatted
+                            }
+                            "CHEM" -> {
+                                chemMins = mins
+                                chemFormatted = formatted
+                            }
+                            "PHYS" -> {
+                                physMins = mins
+                                physFormatted = formatted
+                            }
                         }
                     }
                 }
             }
 
-            views.setTextViewText(R.id.widget_bio_pill, bioText)
-            views.setTextColor(R.id.widget_bio_pill, Color.parseColor("#FFFFFF"))
+            val computedTodayMins = bioMins + chemMins + physMins
+            val reportedTodayMins = if (isSameColomboDay) maxOf(0, summary.optInt("todayTotalMinutes", computedTodayMins)) else 0
+            val totalTodayMins = maxOf(computedTodayMins, reportedTodayMins)
 
-            views.setTextViewText(R.id.widget_chem_pill, chemText)
-            views.setTextColor(R.id.widget_chem_pill, Color.parseColor("#A1A1AA"))
-
-            views.setTextViewText(R.id.widget_phys_pill, physText)
-            views.setTextColor(R.id.widget_phys_pill, Color.parseColor("#71717A"))
-
-            val rawTodo = summary.optString("nextTodo", "").trim()
-            val footerLine = if (rawTodo.isNotEmpty() && rawTodo != "All clear for today") {
-                rawTodo
-            } else if (coveragePercent > 0 || (monthTotal.isNotEmpty() && monthTotal != "0h 0m")) {
-                val parts = mutableListOf<String>()
-                if (monthTotal.isNotEmpty() && monthTotal != "0h 0m") {
-                    parts.add("$monthTotal this month")
-                }
-                if (coveragePercent > 0) {
-                    parts.add("$coveragePercent% covered")
-                }
-                parts.joinToString(" · ")
+            val todayFormatted = if (isSameColomboDay) {
+                summary.optString("todayTotalFormatted", "").ifEmpty { formatHoursMinutes(totalTodayMins) }
             } else {
-                "All clear for today"
+                "0h 0m"
             }
-            views.setTextViewText(R.id.widget_next_todo, footerLine)
+            views.setTextViewText(R.id.widget_today_total, todayFormatted)
+
+            val monthFormatted = if (isSameColomboMonth) {
+                summary.optString("monthTotalFormatted", "").ifEmpty { "0h 0m" }
+            } else {
+                "0h 0m"
+            }
+            val streakDays = maxOf(0, summary.optInt("streakDays", 0))
+            views.setTextViewText(
+                R.id.widget_month_streak,
+                "$monthFormatted month · ${streakDays}d streak"
+            )
+
+            val maxSubjectMins = maxOf(bioMins, maxOf(chemMins, physMins))
+            bindSubjectTile(
+                views,
+                R.id.widget_bio_duration,
+                R.id.widget_bio_progress_lead,
+                R.id.widget_bio_progress_secondary,
+                bioMins,
+                bioFormatted,
+                totalTodayMins,
+                maxSubjectMins
+            )
+            bindSubjectTile(
+                views,
+                R.id.widget_chem_duration,
+                R.id.widget_chem_progress_lead,
+                R.id.widget_chem_progress_secondary,
+                chemMins,
+                chemFormatted,
+                totalTodayMins,
+                maxSubjectMins
+            )
+            bindSubjectTile(
+                views,
+                R.id.widget_phys_duration,
+                R.id.widget_phys_progress_lead,
+                R.id.widget_phys_progress_secondary,
+                physMins,
+                physFormatted,
+                totalTodayMins,
+                maxSubjectMins
+            )
 
             return views
         }

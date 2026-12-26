@@ -55,16 +55,25 @@ test('Priority 1: global modals close before leaving current view', () => {
   );
 });
 
-test('Priority 1 & 2: MCQ Mode closes Submit Sheet -> Jump Grid -> Wiwarana -> exits MCQ Mode', () => {
+test('Priority 1 & 2: Mode Picker and MCQ Mode Time Up -> Submit Sheet -> Jump Grid -> Wiwarana -> exit', () => {
+  const pickerOpen = snap({ routeView: 'subject', mcqModePickerOpen: true });
+  assert.equal(resolveBackAction(pickerOpen), 'close-mcq-mode-picker');
+  const afterPicker = predictNextBackNavSnapshot(pickerOpen, 'close-mcq-mode-picker');
+  assert.equal(resolveBackAction(afterPicker), 'exit-subject-to-home');
+
   const s0 = snap({
     routeView: 'mcq-session',
+    mcqTimeUpOpen: true,
     mcqSubmitSheetOpen: true,
     mcqJumpGridOpen: true,
     mcqWiwaranaOpen: true,
   });
-  assert.equal(resolveBackAction(s0), 'close-mcq-submit-sheet');
+  assert.equal(resolveBackAction(s0), 'close-mcq-time-up');
 
-  const s1 = predictNextBackNavSnapshot(s0, 'close-mcq-submit-sheet');
+  const s0b = predictNextBackNavSnapshot(s0, 'close-mcq-time-up');
+  assert.equal(resolveBackAction(s0b), 'close-mcq-submit-sheet');
+
+  const s1 = predictNextBackNavSnapshot(s0b, 'close-mcq-submit-sheet');
   assert.equal(resolveBackAction(s1), 'close-mcq-jump-grid');
 
   const s2 = predictNextBackNavSnapshot(s1, 'close-mcq-jump-grid');

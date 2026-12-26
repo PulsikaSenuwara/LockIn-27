@@ -1,4 +1,4 @@
-import type { McqOptionNumber } from '../types/lockin';
+import type { McqOptionNumber, McqSessionMode } from '../types/lockin';
 import { sanitizeAnswersMap } from './paperPacks';
 
 export const MCQ_DRAFT_STORAGE_PREFIX = 'lockin27_mcq_draft';
@@ -8,6 +8,8 @@ const MAX_ELAPSED_SECONDS = 24 * 60 * 60;
 export interface McqPaperDraft {
   version: 1;
   paperId: string;
+  sessionMode?: McqSessionMode;
+  overtimeDismissed?: boolean;
   answers: Record<string, McqOptionNumber>;
   flaggedNumbers: number[];
   currentIndex: number;
@@ -94,9 +96,15 @@ export function sanitizeMcqPaperDraft(
       ? rec.updatedAt
       : nowIso;
 
+  const sessionMode: McqSessionMode | undefined =
+    rec.sessionMode === 'practice' || rec.sessionMode === 'exam' ? rec.sessionMode : undefined;
+  const overtimeDismissed = rec.overtimeDismissed === true ? true : undefined;
+
   const draft: McqPaperDraft = {
     version: 1,
     paperId,
+    ...(sessionMode ? { sessionMode } : {}),
+    ...(overtimeDismissed ? { overtimeDismissed: true } : {}),
     answers,
     flaggedNumbers,
     currentIndex,

@@ -4,6 +4,7 @@ import {
   DEFAULT_EXAM_DATE,
   PERMANENT_EXAM_DATE,
   buildDailyWorkedSeries,
+  formatExamCountdownClock,
   formatMinutesHuman,
   formatTimerClock,
   getColomboDateKey,
@@ -96,4 +97,11 @@ test('formatMinutesHuman and formatTimerClock format reliably', () => {
   assert.equal(formatTimerClock(0), '00:00');
   assert.equal(formatTimerClock(125), '02:05');
   assert.equal(formatTimerClock(3661), '01:01:01');
+
+  assert.equal(formatExamCountdownClock(7200), '02:00:00');
+  assert.equal(formatExamCountdownClock(3599), '00:59:59');
+  assert.equal(formatExamCountdownClock(0), '00:00:00');
+  assert.equal(formatExamCountdownClock(-1), '-00:00:01');
+  assert.equal(formatExamCountdownClock(-312), '-00:05:12');
+  assert.equal(formatExamCountdownClock(-3661), '-01:01:01');
 });
