@@ -1103,7 +1103,9 @@ export function PastPaperMcqMode({
       )}
 
       {/* Row 3 — ALWAYS-VISIBLE Bottom Monochrome Answer & Control Bar (unconditional, flex-shrink: 0, z-index: 10, safe-area bottom inset) */}
-      <footer
+      <div
+        role="region"
+        aria-label="Answer and navigation controls"
         data-testid="mcq-bottom-bar"
         className="safe-mcq-footer"
       >
@@ -1232,7 +1234,7 @@ export function PastPaperMcqMode({
             </div>
           </div>
         </div>
-      </footer>
+      </div>
 
       {/* Finish Paper Confirmation Sheet with OG Monochrome Liquid-Silver SlideToConfirm */}
       {submitSheetOpen && mode === 'taking' && (

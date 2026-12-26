@@ -143,6 +143,7 @@
 }
 
 .safe-mcq-footer {
+  display: block;
   flex: 0 0 auto;
   flex-shrink: 0;
   position: relative;
