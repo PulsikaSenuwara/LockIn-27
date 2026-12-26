@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDown,
   ArrowUp,
   Cloud,
-  Download,
   ExternalLink,
   LayoutGrid,
   LogOut,
@@ -13,7 +12,6 @@ import {
   RefreshCw,
   Smartphone,
   Trash2,
-  Upload,
   User,
   X,
 } from 'lucide-react';
@@ -60,8 +58,6 @@ interface SettingsModalProps {
   onAddPinnedPlaylist: (name: string, playlistId: string) => void;
   onRemovePinnedPlaylist: (id: string) => void;
   onReorderPinnedPlaylist: (id: string, direction: 'up' | 'down') => void;
-  onExportJson: () => void;
-  onImportJson: (rawJson: string) => { valid: boolean; error?: string };
   installModalOpen?: boolean;
   onInstallModalOpenChange?: (open: boolean) => void;
 }
@@ -79,15 +75,11 @@ export function SettingsModal({
   onAddPinnedPlaylist,
   onRemovePinnedPlaylist,
   onReorderPinnedPlaylist,
-  onExportJson,
-  onImportJson,
   installModalOpen: controlledInstallModalOpen,
   onInstallModalOpenChange,
 }: SettingsModalProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const deepLinkCleanupRef = useRef<(() => void) | null>(null);
   const widgetNoticeTimerRef = useRef<number | null>(null);
-  const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const [uncontrolledInstallModalOpen, setUncontrolledInstallModalOpen] = useState(false);
   const installModalOpen = controlledInstallModalOpen ?? uncontrolledInstallModalOpen;
   const setInstallModalOpen = (next: boolean) => {
@@ -97,7 +89,7 @@ export function SettingsModal({
   const [playlistName, setPlaylistName] = useState('');
   const [playlistInput, setPlaylistInput] = useState('');
   const [playlistError, setPlaylistError] = useState<string | null>(null);
-  const [widgetAction, setWidgetAction] = useState<'refresh' | 'reset' | null>(null);
+  const [widgetAction, setWidgetAction] = useState<'refresh' | null>(null);
   const [widgetNotice, setWidgetNotice] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState<string>(supabaseAuth.displayName ?? '');
   const [nameSaving, setNameSaving] = useState(false);
@@ -149,21 +141,6 @@ export function SettingsModal({
     };
   }, []);
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      const res = onImportJson(text);
-      setImportFeedback(
-        res.valid ? 'Backup imported successfully.' : res.error || 'Import failed.',
-      );
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    };
-    reader.readAsText(file);
-  };
-
   const handleAddPlaylistSubmit = (e: FormEvent) => {
     e.preventDefault();
     const cleanedName = playlistName.trim();
@@ -209,7 +186,7 @@ export function SettingsModal({
           animate="visible"
           exit="hidden"
           transition={TRANSITION_PANEL}
-          className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/82"
+          className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/85"
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -222,7 +199,7 @@ export function SettingsModal({
             animate="visible"
             exit="exit"
             transition={TRANSITION_PANEL}
-            className="obsidian-glass flex max-h-[min(90dvh,100%)] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] will-change-transform"
+            className="flex max-h-[min(90dvh,100%)] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-white/14 bg-[#0A0A0E] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_20px_50px_-24px_rgba(0,0,0,0.92)] will-change-transform"
           >
             <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.18] px-5 py-4 sm:px-8 sm:py-5">
               <h2 id="settings-modal-title" className="text-xl font-bold tracking-tight text-white">
@@ -855,7 +832,7 @@ export function SettingsModal({
                         <span className="font-normal text-[#A1A1AA]">
                           {!supabaseAuth.user
                             ? 'Sign in to connect'
-                            : supabaseAuth.widgetSyncing || widgetAction === 'reset'
+                            : supabaseAuth.widgetSyncing
                               ? 'Syncing…'
                               : widgetNotice
                                 ? widgetNotice
@@ -893,77 +870,13 @@ export function SettingsModal({
                           />
                           <span>Refresh Widget</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={widgetAction !== null || supabaseAuth.widgetSyncing}
-                          onClick={async () => {
-                            setWidgetAction('reset');
-                            const ok = await supabaseAuth.resetAndroidWidgetToken();
-                            setWidgetAction(null);
-                            setWidgetNotice(ok ? 'Token rotated' : 'Retry when online');
-                            if (widgetNoticeTimerRef.current !== null) {
-                              window.clearTimeout(widgetNoticeTimerRef.current);
-                            }
-                            widgetNoticeTimerRef.current = window.setTimeout(() => {
-                              widgetNoticeTimerRef.current = null;
-                              setWidgetNotice(null);
-                            }, 2500);
-                          }}
-                          className="inline-flex h-7 items-center rounded-lg border border-white/12 px-2.5 text-[11px] font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white disabled:opacity-50"
-                        >
-                          Reset Widget Token
-                        </button>
                       </div>
                     )}
                   </div>
                 </div>
               )}
 
-              {/* 8. Export / Import JSON backup */}
-              <div className="border-t border-white/[0.18] pt-6">
-                <p className="text-sm font-medium text-white">Local Data Backup</p>
-                <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                  Export or restore sessions, tasks, syllabus states, MCQs, logs, resources,
-                  Wiwarana mappings, pinned playlists, and audio preferences as JSON.
-                </p>
-
-                <div className="mt-3 grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={onExportJson}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/10 px-4 text-xs font-semibold text-white transition-colors duration-[180ms] hover:bg-white/18"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Export JSON</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.04] px-4 text-xs font-semibold text-white transition-colors duration-[180ms] hover:bg-white/12"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>Import JSON</span>
-                  </button>
-
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="application/json,.json"
-                    onChange={handleFileChange}
-                    className="hidden"
-                    aria-label="Import backup JSON file"
-                  />
-                </div>
-
-                {importFeedback && (
-                  <p className="mt-2.5 text-xs text-[#D4D4D8]" role="status">
-                    {importFeedback}
-                  </p>
-                )}
-              </div>
-
-              {/* 9. Install LockIn 27 App (PWA / Android APK chooser — hidden inside native APK) */}
+              {/* 8. Install LockIn 27 App (PWA / Android APK chooser — hidden inside native APK) */}
               {!supabaseAuth.isNativeWidgetHost && (
                 <div className="border-t border-white/[0.18] pt-6">
                   <button

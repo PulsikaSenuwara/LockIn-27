@@ -50,9 +50,7 @@ import {
   buildExamModeScoreLogEntry,
 } from './lib/paperPacks';
 import {
-  buildBackupPayload,
   loadStoreState,
-  parseAndValidateBackupJson,
   saveFullStoreState,
   saveStoreSlice,
 } from './lib/storage';
@@ -706,28 +704,6 @@ export default function App() {
     [supabaseAuth.user?.id, updateSlice],
   );
 
-  // Export / Import JSON backup
-  const handleExportJson = useCallback(() => {
-    const payload = buildBackupPayload(store);
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `lockin27-backup-${getColomboDateKey()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }, [store]);
-
-  const handleImportJson = useCallback((rawJson: string) => {
-    const res = parseAndValidateBackupJson(rawJson);
-    if (!res.valid) return { valid: false, error: res.error };
-    saveFullStoreState(res.state);
-    setStore(res.state);
-    return { valid: true };
-  }, []);
-
   /**
    * ONE unified GPU-only radial view-transition controller for ALL major view switches:
    * Dashboard ↔ Subject, Subject ↔ Study Mode, Subject ↔ Past Papers Hub, Past Papers ↔ Fullscreen MCQ Mode.
@@ -1315,7 +1291,7 @@ export default function App() {
               />
             )}
 
-            {/* Settings & Local Backup Modal */}
+            {/* Settings Modal */}
             <SettingsModal
               open={settingsOpen}
               settings={store.app_settings}
@@ -1335,8 +1311,6 @@ export default function App() {
               onAddPinnedPlaylist={handleAddPinnedPlaylist}
               onRemovePinnedPlaylist={handleRemovePinnedPlaylist}
               onReorderPinnedPlaylist={handleReorderPinnedPlaylist}
-              onExportJson={handleExportJson}
-              onImportJson={handleImportJson}
               installModalOpen={installModalOpen}
               onInstallModalOpenChange={setInstallModalOpen}
             />
