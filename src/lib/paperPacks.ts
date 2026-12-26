@@ -4,8 +4,10 @@ import type {
   LockInBackupPayload,
   McqAnswerKeyValue,
   McqOptionNumber,
+  McqSessionMode,
   PaperAttempt,
   PaperPack,
+  PastPaperLog,
   SubjectId,
 } from '../types/lockin';
 
@@ -724,6 +726,97 @@ export function gradePaperAttempt(params: {
     durationSeconds: Math.max(0, Math.round(durationSeconds)),
     completedAt,
   };
+}
+
+export const EXAM_MCQ_DURATION_SECONDS = 2 * 60 * 60; // Standard 2-hour G.C.E. A/L Paper I timer
+
+/**
+ * Formats an MCQ Exam Mode duration into a concise Score Log note
+ * (e.g. "1h 52m", "45m", or "2h 08m · +8m overtime").
+ */
+export function formatExamScoreLogDurationNote(
+  durationSeconds: number,
+  examLimitSeconds: number = EXAM_MCQ_DURATION_SECONDS,
+): string {
+  const safeSeconds = Math.max(0, Math.round(durationSeconds));
+  const totalMinutes = Math.floor(safeSeconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+
+  let base: string;
+  if (hours > 0) {
+    const paddedMins = String(mins).padStart(2, '0');
+    base = `${hours}h ${paddedMins}m`;
+  } else if (totalMinutes > 0) {
+    base = `${totalMinutes}m`;
+  } else {
+    base = `${Math.max(1, safeSeconds)}s`;
+  }
+
+  const overtimeSeconds = safeSeconds - examLimitSeconds;
+  if (overtimeSeconds > 0) {
+    const overtimeMinutes = Math.floor(overtimeSeconds / 60);
+    if (overtimeMinutes >= 60) {
+      const otHours = Math.floor(overtimeMinutes / 60);
+      const otMins = overtimeMinutes % 60;
+      const otLabel = otMins > 0 ? `${otHours}h ${otMins}m` : `${otHours}h`;
+      return `${base} · +${otLabel} overtime`;
+    }
+    if (overtimeMinutes >= 1) {
+      return `${base} · +${overtimeMinutes}m overtime`;
+    }
+    return `${base} · +${overtimeSeconds}s overtime`;
+  }
+
+  return base;
+}
+
+/**
+ * Builds a deterministic Score Log (`PastPaperLog`) entry for a completed graded MCQ Exam Mode attempt.
+ * Returns `null` for Practice Mode runs or ungraded papers (when answers.json is missing).
+ */
+export function buildExamModeScoreLogEntry(params: {
+  attempt: PaperAttempt;
+  sessionMode: McqSessionMode;
+  dateKey: string;
+}): PastPaperLog | null {
+  const { attempt, sessionMode, dateKey } = params;
+  if (sessionMode !== 'exam') return null;
+  if (
+    !attempt.graded ||
+    typeof attempt.score !== 'number' ||
+    typeof attempt.maxScore !== 'number' ||
+    attempt.maxScore <= 0
+  ) {
+    return null;
+  }
+
+  return {
+    id: `ppl-mcq-${attempt.id}`,
+    subject: attempt.subject,
+    year: attempt.year,
+    paperLabel: `${attempt.year} Past Paper · MCQ Exam`,
+    paperType: 'Paper I (MCQ)',
+    score: attempt.score,
+    maxScore: attempt.maxScore,
+    notes: formatExamScoreLogDurationNote(attempt.durationSeconds),
+    dateKey,
+    createdAt: attempt.completedAt,
+  };
+}
+
+/**
+ * Idempotently prepends a PastPaperLog entry if its ID is not already present.
+ * Prevents duplicate auto-logged entries across repeated submissions or refreshes.
+ */
+export function appendUniquePastPaperLog(
+  existing: readonly PastPaperLog[],
+  nextLog: PastPaperLog,
+): PastPaperLog[] {
+  if (existing.some((entry) => entry.id === nextLog.id)) {
+    return [...existing];
+  }
+  return [nextLog, ...existing];
 }
 
 export type ReviewFilterMode = 'all' | 'wrong' | 'flagged';

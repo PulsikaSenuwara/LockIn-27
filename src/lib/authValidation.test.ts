@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   extractUserDisplayName,
   formatDashboardGreeting,
+  resolveAuthGateState,
   shouldPromptFirstLoginMedium,
   shouldShowAuthGate,
   validateDisplayName,
@@ -11,84 +12,29 @@ import {
   validateSignUpForm,
 } from './authValidation';
 
-test('shouldShowAuthGate opens automatically only when Supabase is configured and signed out', () => {
-  // Missing env vars (AI Studio preview) -> stays local-only
-  assert.equal(
-    shouldShowAuthGate({
-      configured: false,
-      loading: false,
-      hasUser: false,
-      continuedOffline: false,
-      manualOpen: false,
-    }),
-    false,
-  );
+test('resolveAuthGateState and shouldShowAuthGate strictly block unauthenticated access with zero bypasses', () => {
+  // Initial session check loading -> render monochrome loading screen, never Dashboard
+  assert.equal(resolveAuthGateState({ loading: true, hasUser: false }), 'loading');
+  assert.equal(shouldShowAuthGate({ loading: true, hasUser: false }), false);
 
-  // Configured + loading session -> do not flash auth gate yet
-  assert.equal(
-    shouldShowAuthGate({
-      configured: true,
-      loading: true,
-      hasUser: false,
-      continuedOffline: false,
-      manualOpen: false,
-    }),
-    false,
-  );
+  // Loading even if stale user flag were true -> wait until loading resolves
+  assert.equal(resolveAuthGateState({ loading: true, hasUser: true }), 'loading');
+  assert.equal(shouldShowAuthGate({ loading: true, hasUser: true }), false);
 
-  // Configured + ready + signed out -> show AuthScreen
-  assert.equal(
-    shouldShowAuthGate({
-      configured: true,
-      loading: false,
-      hasUser: false,
-      continuedOffline: false,
-      manualOpen: false,
-    }),
-    true,
-  );
+  // Finished loading with no session -> mandatory AuthScreen (zero offline/guest bypass)
+  assert.equal(resolveAuthGateState({ loading: false, hasUser: false }), 'auth');
+  assert.equal(shouldShowAuthGate({ loading: false, hasUser: false }), true);
 
-  // Configured + user chose Continue Offline -> hide AuthScreen
-  assert.equal(
-    shouldShowAuthGate({
-      configured: true,
-      loading: false,
-      hasUser: false,
-      continuedOffline: true,
-      manualOpen: false,
-    }),
-    false,
-  );
-
-  // Configured + signed in -> hide AuthScreen
-  assert.equal(
-    shouldShowAuthGate({
-      configured: true,
-      loading: false,
-      hasUser: true,
-      continuedOffline: false,
-      manualOpen: false,
-    }),
-    false,
-  );
-
-  // Manually opened from Settings -> always show AuthScreen
-  assert.equal(
-    shouldShowAuthGate({
-      configured: false,
-      loading: false,
-      hasUser: false,
-      continuedOffline: true,
-      manualOpen: true,
-    }),
-    true,
-  );
+  // Authenticated session active -> allow app views
+  assert.equal(resolveAuthGateState({ loading: false, hasUser: true }), 'authenticated');
+  assert.equal(shouldShowAuthGate({ loading: false, hasUser: true }), false);
 });
 
-test('shouldPromptFirstLoginMedium waits until splash and AuthScreen are dismissed', () => {
+test('shouldPromptFirstLoginMedium waits until authenticated, splash done, and cloud settings loaded', () => {
   assert.equal(
     shouldPromptFirstLoginMedium({
       splashDone: true,
+      isAuthenticated: false,
       authGateOpen: true,
       authLoading: false,
       hasSelectedMedium: false,
@@ -100,6 +46,19 @@ test('shouldPromptFirstLoginMedium waits until splash and AuthScreen are dismiss
   assert.equal(
     shouldPromptFirstLoginMedium({
       splashDone: true,
+      isAuthenticated: false,
+      authGateOpen: false,
+      authLoading: false,
+      hasSelectedMedium: false,
+      isAutostart: false,
+    }),
+    false,
+  );
+
+  assert.equal(
+    shouldPromptFirstLoginMedium({
+      splashDone: true,
+      isAuthenticated: true,
       authGateOpen: false,
       authLoading: false,
       hasSelectedMedium: false,
@@ -111,6 +70,7 @@ test('shouldPromptFirstLoginMedium waits until splash and AuthScreen are dismiss
   assert.equal(
     shouldPromptFirstLoginMedium({
       splashDone: true,
+      isAuthenticated: true,
       authGateOpen: false,
       authLoading: false,
       cloudSettingsLoading: true,
@@ -123,6 +83,7 @@ test('shouldPromptFirstLoginMedium waits until splash and AuthScreen are dismiss
   assert.equal(
     shouldPromptFirstLoginMedium({
       splashDone: true,
+      isAuthenticated: true,
       authGateOpen: false,
       authLoading: false,
       cloudSettingsLoading: false,

@@ -14,11 +14,10 @@ type AuthScreenMode = 'signin' | 'signup' | 'forgot';
 
 interface AuthScreenProps {
   auth: UseSupabaseAuthResult;
-  onContinueOffline: () => void;
   onAuthSuccess?: () => void;
 }
 
-export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScreenProps) {
+export function AuthScreen({ auth, onAuthSuccess }: AuthScreenProps) {
   const [mode, setMode] = useState<AuthScreenMode>('signin');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -48,7 +47,7 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
       }
       if (!auth.configured) {
         setError(
-          'Supabase credentials are not configured in this environment. Continue offline to use local storage.',
+          'Authentication service is not configured in this environment. Sign-in is required to access LockIn 27.',
         );
         return;
       }
@@ -74,7 +73,7 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
       }
       if (!auth.configured) {
         setError(
-          'Supabase credentials are not configured in this environment. Continue offline to use local storage.',
+          'Authentication service is not configured in this environment. Sign-in is required to access LockIn 27.',
         );
         return;
       }
@@ -101,7 +100,7 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
     }
     if (!auth.configured) {
       setError(
-        'Supabase credentials are not configured in this environment. Continue offline to use local storage.',
+        'Authentication service is not configured in this environment. Sign-in is required to access LockIn 27.',
       );
       return;
     }
@@ -174,8 +173,8 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
             role="status"
             className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-center text-[11px] leading-relaxed text-[#A1A1AA]"
           >
-            Preview mode — configure Supabase keys to enable cloud sign-in, or continue offline
-            below.
+            Authentication service is not configured in this environment. An account is required to
+            access LockIn 27.
           </p>
         )}
 
@@ -346,18 +345,9 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
         </form>
 
         <p className="mt-5 border-t border-white/[0.08] pt-4 text-center text-[11px] text-[#71717A]">
-          Local progress automatically syncs to your account after sign-in.
+          Sign in or create an account to sync your progress across devices.
         </p>
       </motion.section>
-
-      {/* Subtle escape hatch underneath the card so nobody is ever locked out offline */}
-      <button
-        type="button"
-        onClick={onContinueOffline}
-        className="mt-5 rounded-full px-4 py-2 text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:text-white"
-      >
-        Continue Offline (Local Only)
-      </button>
     </main>
   );
 }

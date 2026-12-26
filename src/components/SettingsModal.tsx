@@ -55,7 +55,6 @@ interface SettingsModalProps {
   supabaseAuth: UseSupabaseAuthResult;
   adminMode: boolean;
   onToggleAdminMode: (enabled: boolean) => void;
-  onOpenAuthModal: () => void;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onAddPinnedPlaylist: (name: string, playlistId: string) => void;
@@ -75,7 +74,6 @@ export function SettingsModal({
   supabaseAuth,
   adminMode,
   onToggleAdminMode,
-  onOpenAuthModal,
   onClose,
   onUpdateSettings,
   onAddPinnedPlaylist,
@@ -788,21 +786,13 @@ export function SettingsModal({
                   </div>
                   <span
                     data-testid="supabase-status-badge"
-                    className={`inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium ${
-                      supabaseAuth.user
-                        ? 'border-white/30 bg-white/12 text-white'
-                        : 'border-white/10 bg-white/[0.03] text-[#A1A1AA]'
-                    }`}
+                    className="inline-flex h-6 items-center rounded-full border border-white/30 bg-white/12 px-2.5 text-[11px] font-medium text-white"
                   >
-                    {supabaseAuth.user
-                      ? supabaseAuth.isAdmin && adminMode
-                        ? 'Synced · Admin'
-                        : 'Synced'
-                      : 'Local-only'}
+                    {supabaseAuth.isAdmin && adminMode ? 'Synced · Admin' : 'Synced'}
                   </span>
                 </div>
 
-                {supabaseAuth.user ? (
+                {supabaseAuth.user && (
                   <div className="mt-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium text-white">
@@ -822,24 +812,6 @@ export function SettingsModal({
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       <span>Sign Out</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="mt-3 space-y-2.5">
-                    <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-xs leading-relaxed text-[#A1A1AA]">
-                      {supabaseAuth.configured
-                        ? 'Browsing offline in local-only mode. Sign in or create an account to sync across devices and access shared Wiwarana PDFs.'
-                        : 'Supabase credentials not configured yet — running safely in local-only mode using browser storage.'}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenAuthModal();
-                      }}
-                      className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-white px-4 text-xs font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
-                    >
-                      Sign In / Create Account
                     </button>
                   </div>
                 )}

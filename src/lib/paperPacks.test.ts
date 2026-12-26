@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import {
+  appendUniquePastPaperLog,
+  buildExamModeScoreLogEntry,
   evaluateMcqAnswer,
   filterReviewQuestionNumbers,
+  formatExamScoreLogDurationNote,
   getLatestPaperAttemptMap,
   getPhysicsWiwaranaPath,
   getPreloadQuestionIndex,
@@ -357,4 +360,111 @@ test('sanitizeAnswerKeyMap, parsePaperPackZip, evaluateMcqAnswer, and gradePaper
   assert.equal(graded.maxScore, 3);
   assert.deepEqual(graded.wrongNumbers, [3]);
   assert.equal(graded.durationSeconds, 7512);
+});
+
+test('formatExamScoreLogDurationNote formats normal durations and negative overtime cleanly without timezone labels', () => {
+  assert.equal(formatExamScoreLogDurationNote(112 * 60), '1h 52m');
+  assert.equal(formatExamScoreLogDurationNote(45 * 60), '45m');
+  assert.equal(formatExamScoreLogDurationNote(120 * 60), '2h 00m');
+  assert.equal(formatExamScoreLogDurationNote(128 * 60), '2h 08m · +8m overtime');
+  assert.equal(formatExamScoreLogDurationNote(7200 + 35), '2h 00m · +35s overtime');
+  assert.equal(formatExamScoreLogDurationNote(185 * 60), '3h 05m · +1h 5m overtime');
+});
+
+test('buildExamModeScoreLogEntry auto-logs ONLY graded Exam Mode submissions (counting ALL full credit) and skips Practice Mode or ungraded papers', () => {
+  const gradedPack: PaperPack = {
+    id: 'physics-2024',
+    subject: 'physics',
+    year: 2024,
+    totalQuestions: 4,
+    questionPaths: [
+      'physics/2024/questions/q01.webp',
+      'physics/2024/questions/q02.webp',
+      'physics/2024/questions/q03.webp',
+      'physics/2024/questions/q04.webp',
+    ],
+    wiwaranaPaths: {},
+    answers: { '1': 2, '2': 'ALL', '3': 4, '4': 1 },
+    hasAnswers: true,
+    hasWiwarana: false,
+    storagePrefix: 'physics/2024',
+    createdAt: '2026-12-26T00:00:00Z',
+    updatedAt: '2026-12-26T00:00:00Z',
+  };
+
+  const gradedAttempt = gradePaperAttempt({
+    pack: gradedPack,
+    userAnswers: { '1': 2, '2': 5, '3': 4, '4': 3 }, // 3/4 (Q2 ALL awards full credit)
+    flaggedNumbers: [],
+    durationSeconds: 128 * 60, // 2h 08m (+8m overtime)
+    completedAt: '2026-12-26T18:40:00.000Z',
+  });
+
+  // 1. Exam Mode + graded -> produces exact Score Log entry
+  const examEntry = buildExamModeScoreLogEntry({
+    attempt: gradedAttempt,
+    sessionMode: 'exam',
+    dateKey: '2026-12-27', // Asia/Colombo date evaluated silently
+  });
+  assert.ok(examEntry);
+  assert.equal(examEntry.id, `ppl-mcq-${gradedAttempt.id}`);
+  assert.equal(examEntry.subject, 'physics');
+  assert.equal(examEntry.year, 2024);
+  assert.equal(examEntry.paperLabel, '2024 Past Paper · MCQ Exam');
+  assert.equal(examEntry.paperType, 'Paper I (MCQ)');
+  assert.equal(examEntry.score, 3);
+  assert.equal(examEntry.maxScore, 4);
+  assert.equal(examEntry.dateKey, '2026-12-27');
+  assert.equal(examEntry.notes, '2h 08m · +8m overtime');
+  assert.equal(examEntry.createdAt, '2026-12-26T18:40:00.000Z');
+
+  // 2. Practice Mode + graded -> MUST NOT auto-log
+  const practiceEntry = buildExamModeScoreLogEntry({
+    attempt: gradedAttempt,
+    sessionMode: 'practice',
+    dateKey: '2026-12-27',
+  });
+  assert.equal(practiceEntry, null);
+
+  // 3. Exam Mode + ungraded (missing answers.json) -> MUST NOT auto-log
+  const ungradedPack: PaperPack = {
+    ...gradedPack,
+    id: 'biology-2024',
+    subject: 'biology',
+    answers: null,
+    hasAnswers: false,
+  };
+  const ungradedAttempt = gradePaperAttempt({
+    pack: ungradedPack,
+    userAnswers: { '1': 2, '2': 1 },
+    flaggedNumbers: [],
+    durationSeconds: 112 * 60,
+  });
+  assert.equal(ungradedAttempt.graded, false);
+  const ungradedEntry = buildExamModeScoreLogEntry({
+    attempt: ungradedAttempt,
+    sessionMode: 'exam',
+    dateKey: '2026-12-27',
+  });
+  assert.equal(ungradedEntry, null);
+
+  // 4. Deduplication: appending the same attempt twice logs exactly once and keeps manual entries
+  const manualLog = {
+    id: 'ppl-manual-1',
+    subject: 'physics' as const,
+    year: 2023,
+    paperType: 'Paper II (Essay / Structured)' as const,
+    score: 74,
+    maxScore: 100,
+    notes: 'Timed essay practice',
+    dateKey: '2026-12-25',
+    createdAt: '2026-12-25T10:00:00.000Z',
+  };
+  const afterFirst = appendUniquePastPaperLog([manualLog], examEntry);
+  assert.equal(afterFirst.length, 2);
+  assert.equal(afterFirst[0].id, examEntry.id);
+  const afterDuplicate = appendUniquePastPaperLog(afterFirst, examEntry);
+  assert.equal(afterDuplicate.length, 2);
+  assert.equal(afterDuplicate[0].id, examEntry.id);
+  assert.equal(afterDuplicate[1].id, manualLog.id);
 });

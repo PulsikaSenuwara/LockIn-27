@@ -76,7 +76,11 @@ interface PastPaperMcqModeProps {
   initialReviewAttempt?: PaperAttempt | null;
   invertImages: boolean;
   onToggleInvertImages: () => void;
-  onCompleteAttempt: (attempt: PaperAttempt, startedAtIso: string) => void;
+  onCompleteAttempt: (
+    attempt: PaperAttempt,
+    startedAtIso: string,
+    sessionMode: McqSessionMode,
+  ) => void;
   onExit: (sourceEl: Element | null) => void;
   onOverlayChange?: (open: boolean) => void;
   onBackStateChange?: (state: McqBackOverlayState) => void;
@@ -158,6 +162,7 @@ export function PastPaperMcqMode({
   );
   const lastSavedElapsedRef = useRef<number>(resumedDraft ? resumedDraft.elapsedSeconds : 0);
   const draftClearedRef = useRef<boolean>(false);
+  const submittedRef = useRef<boolean>(Boolean(initialReviewAttempt));
 
   // Popovers & Physics-only Wiwarana panel
   const [jumpGridOpen, setJumpGridOpen] = useState(false);
@@ -510,6 +515,9 @@ export function PastPaperMcqMode({
   }, [displayedQuestionNumbers.length]);
 
   const handleSubmitConfirmed = useCallback(() => {
+    if (mode !== 'taking' || submittedRef.current) return;
+    submittedRef.current = true;
+
     setTimerRunning(false);
     setTimeUpModalOpen(false);
     setSubmitSheetOpen(false);
@@ -531,15 +539,16 @@ export function PastPaperMcqMode({
       durationSeconds: finalDuration,
     });
 
-    onCompleteAttempt(attempt, sessionStartedAtRef.current);
+    onCompleteAttempt(attempt, sessionStartedAtRef.current, activeSessionMode);
     setReviewAttempt(attempt);
     setReviewFilter('all');
     setCurrentIndex(0);
     setMode('review');
-  }, [answers, elapsedSeconds, flaggedSet, onCompleteAttempt, pack, userId]);
+  }, [activeSessionMode, answers, elapsedSeconds, flaggedSet, mode, onCompleteAttempt, pack, userId]);
 
   const handleRestartFresh = useCallback(() => {
     draftClearedRef.current = true;
+    submittedRef.current = false;
     clearMcqPaperDraft(userId, pack.id);
     sessionStartedAtRef.current = new Date().toISOString();
     lastSavedElapsedRef.current = 0;

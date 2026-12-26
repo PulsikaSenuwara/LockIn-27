@@ -861,6 +861,38 @@ export async function upsertStudySessionToSupabase(
   return upsertStudySessionsBatch(client, userId, [session]);
 }
 
+export async function upsertPastPaperLogToSupabase(
+  userId: string,
+  log: PastPaperLog,
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client || !userId) return { ok: false };
+  try {
+    const { error } = await client.from('past_paper_logs').upsert(
+      [
+        {
+          id: log.id,
+          user_id: userId,
+          subject: log.subject,
+          year: log.year,
+          paper_label: log.paperLabel ?? null,
+          paper_type: log.paperType,
+          score: log.score,
+          max_score: log.maxScore,
+          notes: log.notes,
+          date_key: log.dateKey,
+          created_at: log.createdAt,
+        },
+      ],
+      { onConflict: 'id' },
+    );
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Score log sync failed.' };
+  }
+}
+
 export async function deleteStudySessionFromSupabase(
   userId: string,
   sessionId: string,

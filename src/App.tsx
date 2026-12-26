@@ -22,14 +22,15 @@ import { SUBJECT_MAP } from './data/syllabus';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useSpotifyAuth } from './hooks/useSpotify';
 import { useSupabaseAuth } from './hooks/useSupabaseAuth';
+import { Loader2 } from 'lucide-react';
 import {
   isAdminToolsActive,
   readAdminModePreference,
   writeAdminModePreference,
 } from './lib/adminAccess';
 import {
+  resolveAuthGateState,
   shouldPromptFirstLoginMedium,
-  shouldShowAuthGate,
 } from './lib/authValidation';
 import {
   predictNextBackNavSnapshot,
@@ -45,6 +46,10 @@ import {
   type SweepOriginInput,
 } from './lib/monochromeSweep';
 import {
+  appendUniquePastPaperLog,
+  buildExamModeScoreLogEntry,
+} from './lib/paperPacks';
+import {
   buildBackupPayload,
   loadStoreState,
   parseAndValidateBackupJson,
@@ -59,6 +64,7 @@ import {
   pushPrivateStoreToSupabase,
   syncAndMigrateStoreWithSupabase,
   upsertAppSettingsToSupabase,
+  upsertPastPaperLogToSupabase,
   upsertStudySessionToSupabase,
   upsertUnitStatusToSupabase,
 } from './lib/supabase';
@@ -113,8 +119,6 @@ export default function App() {
   const [sessionLogInitialSubject, setSessionLogInitialSubject] =
     useState<SessionFilterSubject>('all');
   const [sessionLogLoading, setSessionLogLoading] = useState(false);
-  const [authScreenManualOpen, setAuthScreenManualOpen] = useState(false);
-  const [continuedOffline, setContinuedOffline] = useState(false);
   const [isSweeping, setIsSweeping] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [pendingPaperLaunch, setPendingPaperLaunch] = useState<{
@@ -176,8 +180,6 @@ export default function App() {
 
   const handleSupabaseSignedIn = useCallback(
     async (userId: string) => {
-      setAuthScreenManualOpen(false);
-      setContinuedOffline(false);
       try {
         const synced = await syncAndMigrateStoreWithSupabase(userId, storeRef.current);
         if (synced) {
@@ -239,9 +241,27 @@ export default function App() {
     onCloudRefreshTokenChange: setCloudSpotifyRefreshToken,
   });
 
-  // When signed out, clear hydration marker & paper packs list without wiping local preferences or Spotify tokens.
+  // When signed out, immediately clear all active views/overlays and hydration markers without wiping per-user Spotify tokens.
   useEffect(() => {
     if (!supabaseAuth.user) {
+      setRoute({ view: 'home' });
+      setSettingsOpen(false);
+      setInstallModalOpen(false);
+      setSessionLogOpen(false);
+      setPendingPaperLaunch(null);
+      setOverlayOpen(false);
+      setMcqBackState({
+        timeUpOpen: false,
+        submitSheetOpen: false,
+        jumpGridOpen: false,
+        wiwaranaOpen: false,
+      });
+      setStudyBackState({
+        exitPromptOpen: false,
+        quickLogOpen: false,
+        audioPopoverOpen: false,
+        elapsedWorkSeconds: 0,
+      });
       setCloudSettingsHydratedUserId(null);
       setCloudSpotifyRefreshToken(null);
       setPaperPacks([]);
@@ -638,17 +658,23 @@ export default function App() {
 
   /**
    * Completes a Past Paper MCQ attempt:
-   * 1. Saves PaperAttempt (no unit_id) to `paper_attempts`.
+   * 1. Saves PaperAttempt (no unit_id) to `paper_attempts` (idempotent by attempt.id).
    * 2. Logs elapsed time directly into `study_sessions` so Dashboard Worked Hours & Heatmap update automatically.
+   * 3. For graded Exam Mode submissions ONLY, automatically appends a single Score Log entry into `past_paper_logs`
+   *    (immediately synced to in-memory state, localStorage, and Supabase). Practice Mode and ungraded papers are never auto-logged.
    */
   const handleCompletePaperAttempt = useCallback(
-    (attempt: PaperAttempt, startedAtIso: string) => {
-      updateSlice('paper_attempts', (prev) => [attempt, ...prev]);
+    (attempt: PaperAttempt, startedAtIso: string, sessionMode: McqSessionMode) => {
+      updateSlice('paper_attempts', (prev) =>
+        prev.some((existing) => existing.id === attempt.id) ? prev : [attempt, ...prev],
+      );
+
+      const endedDate = new Date(attempt.completedAt);
+      const colomboDateKey = getColomboDateKey(endedDate);
 
       if (attempt.durationSeconds > 0) {
-        const endedDate = new Date(attempt.completedAt);
         const session: StudySession = {
-          id: `ses-mcq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `ses-mcq-${attempt.id}`,
           subject: attempt.subject,
           unitId: null,
           preset: 'mcq2h',
@@ -656,13 +682,28 @@ export default function App() {
           durationSeconds: attempt.durationSeconds,
           startedAt: startedAtIso,
           endedAt: attempt.completedAt,
-          dateKey: getColomboDateKey(endedDate),
+          dateKey: colomboDateKey,
           source: 'mcq',
         };
-        updateSlice('study_sessions', (prev) => [session, ...prev]);
+        updateSlice('study_sessions', (prev) =>
+          prev.some((existing) => existing.id === session.id) ? prev : [session, ...prev],
+        );
+      }
+
+      const autoScoreLog = buildExamModeScoreLogEntry({
+        attempt,
+        sessionMode,
+        dateKey: colomboDateKey,
+      });
+      if (autoScoreLog) {
+        updateSlice('past_paper_logs', (prev) => appendUniquePastPaperLog(prev, autoScoreLog));
+        const uid = supabaseAuth.user?.id;
+        if (uid) {
+          void upsertPastPaperLogToSupabase(uid, autoScoreLog);
+        }
       }
     },
-    [updateSlice],
+    [supabaseAuth.user?.id, updateSlice],
   );
 
   // Export / Import JSON backup
@@ -736,8 +777,9 @@ export default function App() {
 
   const handleRequestStartPaper = useCallback(
     (pack: PaperPack, returnTo: 'subject' | 'papers', sourceEl: Element | null) => {
+      if (!supabaseAuth.user) return;
       const existingDraft = loadMcqPaperDraft(
-        supabaseAuth.user?.id ?? null,
+        supabaseAuth.user.id,
         pack.id,
         pack.totalQuestions,
       );
@@ -757,27 +799,51 @@ export default function App() {
       }
       setPendingPaperLaunch({ pack, returnTo, sourceEl });
     },
-    [navigateWithSweep, supabaseAuth.user?.id],
+    [navigateWithSweep, supabaseAuth.user],
   );
 
-  // Centralized Android / browser back-navigation state snapshot
-  const backNavSnapshot: BackNavSnapshot = {
-    routeView: route.view,
-    mcqReturnTo: route.view === 'mcq-session' ? route.returnTo : undefined,
-    installModalOpen: settingsOpen && installModalOpen,
-    settingsOpen,
-    sessionLogOpen,
-    authModalOpen: authScreenManualOpen,
-    mcqModePickerOpen: Boolean(pendingPaperLaunch),
-    mcqTimeUpOpen: route.view === 'mcq-session' && mcqBackState.timeUpOpen,
-    mcqSubmitSheetOpen: route.view === 'mcq-session' && mcqBackState.submitSheetOpen,
-    mcqJumpGridOpen: route.view === 'mcq-session' && mcqBackState.jumpGridOpen,
-    mcqWiwaranaOpen: route.view === 'mcq-session' && mcqBackState.wiwaranaOpen,
-    studyExitPromptOpen: route.view === 'study' && studyBackState.exitPromptOpen,
-    studyQuickLogOpen: route.view === 'study' && studyBackState.quickLogOpen,
-    studyAudioPopoverOpen: route.view === 'study' && studyBackState.audioPopoverOpen,
-    studyElapsedWorkSeconds: route.view === 'study' ? studyBackState.elapsedWorkSeconds : 0,
-  };
+  const authGateState = resolveAuthGateState({
+    loading: supabaseAuth.loading,
+    hasUser: Boolean(supabaseAuth.user),
+  });
+  const isAuthenticated = authGateState === 'authenticated';
+
+  // Centralized Android / browser back-navigation state snapshot (inactive unless authenticated)
+  const backNavSnapshot: BackNavSnapshot = isAuthenticated
+    ? {
+        routeView: route.view,
+        mcqReturnTo: route.view === 'mcq-session' ? route.returnTo : undefined,
+        installModalOpen: settingsOpen && installModalOpen,
+        settingsOpen,
+        sessionLogOpen,
+        authModalOpen: false,
+        mcqModePickerOpen: Boolean(pendingPaperLaunch),
+        mcqTimeUpOpen: route.view === 'mcq-session' && mcqBackState.timeUpOpen,
+        mcqSubmitSheetOpen: route.view === 'mcq-session' && mcqBackState.submitSheetOpen,
+        mcqJumpGridOpen: route.view === 'mcq-session' && mcqBackState.jumpGridOpen,
+        mcqWiwaranaOpen: route.view === 'mcq-session' && mcqBackState.wiwaranaOpen,
+        studyExitPromptOpen: route.view === 'study' && studyBackState.exitPromptOpen,
+        studyQuickLogOpen: route.view === 'study' && studyBackState.quickLogOpen,
+        studyAudioPopoverOpen: route.view === 'study' && studyBackState.audioPopoverOpen,
+        studyElapsedWorkSeconds: route.view === 'study' ? studyBackState.elapsedWorkSeconds : 0,
+      }
+    : {
+        routeView: 'home',
+        mcqReturnTo: undefined,
+        installModalOpen: false,
+        settingsOpen: false,
+        sessionLogOpen: false,
+        authModalOpen: false,
+        mcqModePickerOpen: false,
+        mcqTimeUpOpen: false,
+        mcqSubmitSheetOpen: false,
+        mcqJumpGridOpen: false,
+        mcqWiwaranaOpen: false,
+        studyExitPromptOpen: false,
+        studyQuickLogOpen: false,
+        studyAudioPopoverOpen: false,
+        studyElapsedWorkSeconds: 0,
+      };
   const backNavSnapshotRef = useRef<BackNavSnapshot>(backNavSnapshot);
   backNavSnapshotRef.current = backNavSnapshot;
 
@@ -807,7 +873,6 @@ export default function App() {
         setSessionLogOpen(false);
         break;
       case 'close-auth-modal':
-        setAuthScreenManualOpen(false);
         break;
       case 'close-mcq-mode-picker':
         setPendingPaperLaunch(null);
@@ -918,29 +983,47 @@ export default function App() {
     }
   }, [shouldGuardBack]);
 
-  const isFullscreenFocus = route.view === 'study' || route.view === 'mcq-session';
-  const showAuthScreen = shouldShowAuthGate({
-    configured: supabaseAuth.configured,
-    loading: supabaseAuth.loading,
-    hasUser: Boolean(supabaseAuth.user),
-    continuedOffline,
-    manualOpen: authScreenManualOpen,
-  });
+  const isFullscreenFocus =
+    isAuthenticated && (route.view === 'study' || route.view === 'mcq-session');
   const cloudSettingsLoading =
     Boolean(supabaseAuth.user) && cloudSettingsHydratedUserId !== supabaseAuth.user?.id;
   const showFirstMediumModal = shouldPromptFirstLoginMedium({
     splashDone,
-    authGateOpen: showAuthScreen,
-    authLoading: supabaseAuth.configured && supabaseAuth.loading,
+    isAuthenticated,
+    authGateOpen: authGateState === 'auth',
+    authLoading: authGateState === 'loading',
     cloudSettingsLoading,
     hasSelectedMedium: store.app_settings.hasSelectedMedium,
     isAutostart: isAutostart(),
   });
 
+  if (authGateState === 'loading') {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div
+          data-route="auth-loading"
+          data-testid="auth-loading-screen"
+          role="status"
+          aria-live="polite"
+          aria-label="Checking session"
+          className="safe-auth-shell fixed inset-0 z-50 flex min-h-dvh w-full flex-col items-center justify-center bg-[#050507] text-white"
+        >
+          <p className="text-[11px] font-medium uppercase tracking-[0.22em] text-[#71717A]">
+            LockIn 27
+          </p>
+          <Loader2
+            className="mt-4 h-5 w-5 animate-spin text-white/70"
+            aria-hidden="true"
+          />
+        </div>
+      </MotionConfig>
+    );
+  }
+
   return (
     <MotionConfig reducedMotion="user">
       <div
-        data-route={route.view}
+        data-route={isAuthenticated ? route.view : 'auth'}
         data-bg-mode="galaxy"
         data-sweeping={isSweeping ? 'true' : 'false'}
         className="relative min-h-dvh w-full bg-[#0A0A0C] text-white"
@@ -954,7 +1037,7 @@ export default function App() {
         {/* Permanent desktop-only monochrome wireframe cursor spaceship (auto-hidden on touch, Study Mode & Fullscreen MCQ Mode) */}
         <CursorSpaceship
           enabled={true}
-          routeView={route.view}
+          routeView={isAuthenticated ? route.view : 'home'}
           sweeping={isSweeping || overlayOpen || sessionLogOpen}
         />
 
@@ -964,19 +1047,9 @@ export default function App() {
         {/* Brief liquid-metal splash screen — unmounts cleanly after initial load */}
         {!splashDone && <LiquidMetalSplash onDone={handleSplashDone} />}
 
-        {/* Centered Pure-Monochrome Supabase Auth Screen */}
-        {showAuthScreen ? (
-          <AuthScreen
-            auth={supabaseAuth}
-            onContinueOffline={() => {
-              setContinuedOffline(true);
-              setAuthScreenManualOpen(false);
-            }}
-            onAuthSuccess={() => {
-              setContinuedOffline(false);
-              setAuthScreenManualOpen(false);
-            }}
-          />
+        {/* Strict Mandatory Auth Gate — render ONLY AuthScreen when unauthenticated */}
+        {!isAuthenticated ? (
+          <AuthScreen auth={supabaseAuth} />
         ) : (
           <div
             key={
@@ -1198,73 +1271,77 @@ export default function App() {
           </div>
         )}
 
-        {/* Practice Mode vs Exam Mode chooser modal before opening fullscreen MCQ Mode */}
-        <McqModePickerModal
-          pack={pendingPaperLaunch?.pack ?? null}
-          onClose={() => setPendingPaperLaunch(null)}
-          onSelectMode={(selectedMode, buttonEl) => {
-            if (!pendingPaperLaunch) return;
-            const { pack, returnTo, sourceEl } = pendingPaperLaunch;
-            setPendingPaperLaunch(null);
-            navigateWithSweep(
-              {
-                view: 'mcq-session',
-                subject: pack.subject,
-                pack,
-                sessionMode: selectedMode,
-                reviewAttempt: null,
-                returnTo,
-              },
-              buttonEl ?? sourceEl,
-            );
-          }}
-        />
+        {/* Authenticated-only Modals & Overlays */}
+        {isAuthenticated && (
+          <>
+            {/* Practice Mode vs Exam Mode chooser modal before opening fullscreen MCQ Mode */}
+            <McqModePickerModal
+              pack={pendingPaperLaunch?.pack ?? null}
+              onClose={() => setPendingPaperLaunch(null)}
+              onSelectMode={(selectedMode, buttonEl) => {
+                if (!pendingPaperLaunch) return;
+                const { pack, returnTo, sourceEl } = pendingPaperLaunch;
+                setPendingPaperLaunch(null);
+                navigateWithSweep(
+                  {
+                    view: 'mcq-session',
+                    subject: pack.subject,
+                    pack,
+                    sessionMode: selectedMode,
+                    reviewAttempt: null,
+                    returnTo,
+                  },
+                  buttonEl ?? sourceEl,
+                );
+              }}
+            />
 
-        {/* First-open / first-login topicMedium picker modal */}
-        <FirstLoginMediumModal
-          open={showFirstMediumModal}
-          onSelect={handleSelectInitialMedium}
-        />
+            {/* First-open / first-login topicMedium picker modal */}
+            <FirstLoginMediumModal
+              open={showFirstMediumModal}
+              onSelect={handleSelectInitialMedium}
+            />
 
-        {/* Study Sessions Log Modal (view, filter, delete, manually add study times) */}
-        {sessionLogOpen && (
-          <StudySessionsLogModal
-            open={sessionLogOpen}
-            initialSubject={sessionLogInitialSubject}
-            sessions={store.study_sessions}
-            loadingCloud={sessionLogLoading}
-            onClose={() => setSessionLogOpen(false)}
-            onAddManualSession={handleAddManualStudySession}
-            onDeleteSession={handleDeleteStudySession}
-          />
+            {/* Study Sessions Log Modal (view, filter, delete, manually add study times) */}
+            {sessionLogOpen && (
+              <StudySessionsLogModal
+                open={sessionLogOpen}
+                initialSubject={sessionLogInitialSubject}
+                sessions={store.study_sessions}
+                loadingCloud={sessionLogLoading}
+                onClose={() => setSessionLogOpen(false)}
+                onAddManualSession={handleAddManualStudySession}
+                onDeleteSession={handleDeleteStudySession}
+              />
+            )}
+
+            {/* Settings & Local Backup Modal */}
+            <SettingsModal
+              open={settingsOpen}
+              settings={store.app_settings}
+              pinnedPlaylists={store.pinned_playlists}
+              spotify={spotify}
+              supabaseAuth={supabaseAuth}
+              adminMode={adminMode}
+              onToggleAdminMode={(enabled) => {
+                setAdminMode(enabled);
+                writeAdminModePreference(enabled);
+              }}
+              onClose={() => {
+                setInstallModalOpen(false);
+                setSettingsOpen(false);
+              }}
+              onUpdateSettings={handleUpdateSettings}
+              onAddPinnedPlaylist={handleAddPinnedPlaylist}
+              onRemovePinnedPlaylist={handleRemovePinnedPlaylist}
+              onReorderPinnedPlaylist={handleReorderPinnedPlaylist}
+              onExportJson={handleExportJson}
+              onImportJson={handleImportJson}
+              installModalOpen={installModalOpen}
+              onInstallModalOpenChange={setInstallModalOpen}
+            />
+          </>
         )}
-
-        {/* Settings & Local Backup Modal */}
-        <SettingsModal
-          open={settingsOpen}
-          settings={store.app_settings}
-          pinnedPlaylists={store.pinned_playlists}
-          spotify={spotify}
-          supabaseAuth={supabaseAuth}
-          adminMode={adminMode}
-          onToggleAdminMode={(enabled) => {
-            setAdminMode(enabled);
-            writeAdminModePreference(enabled);
-          }}
-          onOpenAuthModal={() => setAuthScreenManualOpen(true)}
-          onClose={() => {
-            setInstallModalOpen(false);
-            setSettingsOpen(false);
-          }}
-          onUpdateSettings={handleUpdateSettings}
-          onAddPinnedPlaylist={handleAddPinnedPlaylist}
-          onRemovePinnedPlaylist={handleRemovePinnedPlaylist}
-          onReorderPinnedPlaylist={handleReorderPinnedPlaylist}
-          onExportJson={handleExportJson}
-          onImportJson={handleImportJson}
-          installModalOpen={installModalOpen}
-          onInstallModalOpenChange={setInstallModalOpen}
-        />
 
         {/* Quiet pure-monochrome Offline PWA indicator when network is offline */}
         {!isOnline && (
@@ -1272,7 +1349,7 @@ export default function App() {
             role="status"
             className="safe-offline-pill fixed z-50 rounded-full border border-white/15 bg-[#121215]/95 px-3.5 py-1.5 text-xs font-medium text-[#D4D4D8]"
           >
-            Offline · Local storage active
+            {isAuthenticated ? 'Offline · Syncing paused' : 'Offline · Reconnect to sign in'}
           </div>
         )}
       </div>

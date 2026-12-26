@@ -1,29 +1,33 @@
+export type AuthGateState = 'loading' | 'auth' | 'authenticated';
+
 export interface AuthGateInput {
-  configured: boolean;
   loading: boolean;
   hasUser: boolean;
-  continuedOffline: boolean;
-  manualOpen: boolean;
 }
 
 /**
- * Determines whether the centered AuthScreen should be displayed.
- * - Opens automatically when Supabase env vars are configured, session check finished,
- *   no user is signed in, and the user has not chosen "Continue Offline (Local Only)".
- * - Never blocks startup when env vars are missing (AI Studio preview stays local-only).
- * - Always opens when explicitly triggered from Settings ("Sign In / Create Account").
+ * Resolves the strict authentication gate state for LockIn 27.
+ * Authentication is mandatory: there is no guest, preview, or offline bypass.
+ * - 'loading': initial Supabase session check in progress (show pure-monochrome #050507 loading screen).
+ * - 'auth': no authenticated Supabase user (show ONLY AuthScreen; block all app views/modals).
+ * - 'authenticated': verified Supabase session active (allow app access).
+ */
+export function resolveAuthGateState(input: AuthGateInput): AuthGateState {
+  if (input.loading) return 'loading';
+  if (!input.hasUser) return 'auth';
+  return 'authenticated';
+}
+
+/**
+ * Convenience predicate returning true when the mandatory AuthScreen must be shown.
  */
 export function shouldShowAuthGate(input: AuthGateInput): boolean {
-  if (input.manualOpen) return true;
-  if (!input.configured) return false;
-  if (input.loading) return false;
-  if (input.hasUser) return false;
-  if (input.continuedOffline) return false;
-  return true;
+  return resolveAuthGateState(input) === 'auth';
 }
 
 export interface FirstLoginMediumInput {
   splashDone: boolean;
+  isAuthenticated?: boolean;
   authGateOpen: boolean;
   authLoading: boolean;
   cloudSettingsLoading?: boolean;
@@ -33,12 +37,13 @@ export interface FirstLoginMediumInput {
 
 /**
  * Determines whether to show the one-time topicMedium (English / Sinhala) picker.
- * Ensures it never overlaps the splash screen or AuthScreen, and waits until the
- * authenticated user's cloud app_settings row finishes loading from Supabase so
- * returning users never see a modal flash or re-prompt on Sign Out -> Sign In.
+ * Ensures it never overlaps the splash screen or AuthScreen, requires an active
+ * authenticated session, and waits until the user's cloud app_settings row finishes
+ * loading from Supabase so returning users never see a modal flash on Sign Out -> Sign In.
  */
 export function shouldPromptFirstLoginMedium(input: FirstLoginMediumInput): boolean {
   if (!input.splashDone) return false;
+  if (input.isAuthenticated === false) return false;
   if (input.authLoading || input.authGateOpen || input.cloudSettingsLoading) return false;
   if (input.isAutostart) return false;
   return !input.hasSelectedMedium;
