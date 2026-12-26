@@ -11,6 +11,7 @@ import {
   type SessionFilterSubject,
 } from '../lib/studySessionsLog';
 import { formatMinutesHuman, getColomboDateKey } from '../lib/time';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 import type { StudySession, StudySessionSource, SubjectId } from '../types/lockin';
 
 interface StudySessionsLogModalProps {
@@ -212,6 +213,8 @@ export function StudySessionsLogModal({
               ] as const
             ).map((opt) => {
               const selected = filterSubject === opt.value;
+              const subjDot =
+                opt.value === 'all' ? null : getSubjectColorClasses(opt.value).dot;
               return (
                 <button
                   key={opt.value}
@@ -222,13 +225,19 @@ export function StudySessionsLogModal({
                     setFilterSubject(opt.value);
                     setConfirmDeleteId(null);
                   }}
-                  className={`inline-flex h-8 items-center justify-center rounded-full px-3 text-xs font-semibold whitespace-nowrap select-none transition-colors duration-[180ms] ${
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold whitespace-nowrap select-none transition-colors duration-[180ms] ${
                     selected
                       ? 'border border-white/22 bg-white/[0.15] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                       : 'border border-transparent text-[#A1A1AA] hover:text-white'
                   }`}
                 >
-                  {opt.label}
+                  {subjDot && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${subjDot}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{opt.label}</span>
                 </button>
               );
             })}
@@ -443,6 +452,7 @@ export function StudySessionsLogModal({
                       const source = resolveStudySessionSource(session);
                       const sourceLabel = getStudySessionSourceLabel(source);
                       const subjectMeta = SUBJECT_MAP[session.subject];
+                      const subjColors = getSubjectColorClasses(session.subject);
                       const durationLabel = formatMinutesHuman(
                         Math.max(1, Math.round(session.durationSeconds / 60)),
                       );
@@ -460,6 +470,15 @@ export function StudySessionsLogModal({
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-[0.08em] uppercase ${subjColors.pill}`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${subjColors.dot}`}
+                                  aria-hidden="true"
+                                />
+                                <span>{subjColors.shortTag}</span>
+                              </span>
                               <span className="text-sm font-semibold text-white">
                                 {subjectMeta.name}
                               </span>

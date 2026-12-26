@@ -13,6 +13,7 @@ interface MonochromeTabsProps<T extends string> {
   onValueChange: (value: T) => void;
   'aria-label': string;
   className?: string;
+  activePillClassName?: string;
   size?: 'sm' | 'md';
   fitMobile?: boolean;
 }
@@ -27,6 +28,7 @@ export function MonochromeTabs<T extends string>({
   onValueChange,
   'aria-label': ariaLabel,
   className = '',
+  activePillClassName,
   size = 'sm',
   fitMobile = false,
 }: MonochromeTabsProps<T>) {
@@ -80,7 +82,9 @@ export function MonochromeTabs<T extends string>({
                 layoutId={`mono-tab-pill-${groupId}`}
                 transition={SPRING_UI}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-full border border-white/22 bg-white/[0.15] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                className={`pointer-events-none absolute inset-0 rounded-full border shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] ${
+                  activePillClassName ?? 'border-white/22 bg-white/[0.15]'
+                }`}
               />
             )}
             <span className="relative z-10">{opt.label}</span>

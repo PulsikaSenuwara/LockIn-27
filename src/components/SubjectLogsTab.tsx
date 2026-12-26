@@ -5,6 +5,7 @@ import { SPRING_UI } from '../lib/motion';
 import { ERROR_TAGS } from '../lib/paperPacks';
 import { SUBJECT_MAP, getUnitById, getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { getColomboDateKey } from '../lib/time';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   ErrorTag,
   MistakeEntry,
@@ -50,6 +51,7 @@ export function SubjectLogsTab({
   onDeleteResource,
 }: SubjectLogsTabProps) {
   const meta = SUBJECT_MAP[subject];
+  const subjColors = getSubjectColorClasses(subject);
   const units = useMemo(() => getUnitsBySubject(subject), [subject]);
 
   // Score Log Add Form
@@ -403,6 +405,15 @@ export function SubjectLogsTab({
                   <div key={log.id} className="flex items-center justify-between gap-3 py-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 text-sm text-white tabular-nums">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-bold tracking-[0.08em] uppercase ${subjColors.pill}`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${subjColors.dot}`}
+                            aria-hidden="true"
+                          />
+                          <span>{subjColors.shortTag}</span>
+                        </span>
                         <span className="font-semibold">
                           {log.paperLabel ? log.paperLabel : log.year}
                         </span>
@@ -599,7 +610,7 @@ export function SubjectLogsTab({
                       }
                       className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors duration-[180ms] ${
                         reviewed
-                          ? 'border-white bg-white text-[#0A0A0C]'
+                          ? subjColors.check
                           : 'border-white/25 bg-white/[0.03] text-transparent hover:border-white/50'
                       }`}
                     >
@@ -607,13 +618,24 @@ export function SubjectLogsTab({
                     </motion.button>
 
                     <div className="min-w-0 flex-1">
-                      <p
-                        className={`text-sm font-medium ${
-                          reviewed ? 'text-[#52525B] line-through' : 'text-white'
-                        }`}
-                      >
-                        {m.title}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold tracking-[0.08em] uppercase ${subjColors.pill}`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${subjColors.dot}`}
+                            aria-hidden="true"
+                          />
+                          <span>{subjColors.shortTag}</span>
+                        </span>
+                        <p
+                          className={`text-sm font-medium ${
+                            reviewed ? 'text-[#52525B] line-through' : 'text-white'
+                          }`}
+                        >
+                          {m.title}
+                        </p>
+                      </div>
                       <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
                         {m.errorTag ?? 'Note'}
                         {u ? ` · ${getUnitTitle(u, topicMedium)}` : ''}

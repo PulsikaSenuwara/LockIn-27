@@ -44,6 +44,7 @@ import {
   createPaperPackSignedUrls,
 } from '../lib/supabase';
 import { formatExamCountdownClock, formatMinutesHuman } from '../lib/time';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   McqOptionNumber,
   McqSessionMode,
@@ -720,7 +721,22 @@ export function PastPaperMcqMode({
             <span>Papers</span>
           </button>
 
-          <div className="flex min-w-0 items-baseline gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {(() => {
+              const subjColors = getSubjectColorClasses(pack.subject);
+              return (
+                <span
+                  data-testid="mcq-header-subject-pill"
+                  className={`hidden shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-[0.08em] uppercase sm:inline-flex ${subjColors.pill}`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${subjColors.dot}`}
+                    aria-hidden="true"
+                  />
+                  <span>{subjColors.shortTag}</span>
+                </span>
+              );
+            })()}
             <h1 className="truncate text-sm font-semibold tracking-tight text-white sm:text-base">
               {meta.name} {pack.year}
             </h1>

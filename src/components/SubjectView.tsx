@@ -31,6 +31,7 @@ import {
   getUnitSubtopicStats,
 } from '../lib/syllabusProgress';
 import { formatMinutesHuman } from '../lib/time';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   MistakeEntry,
   PaperAttempt,
@@ -129,6 +130,7 @@ export function SubjectView({
   const [expandedUnitId, setExpandedUnitId] = useState<string | null>(null);
 
   const meta = SUBJECT_MAP[subject];
+  const subjColors = getSubjectColorClasses(subject);
   const allowWiwarana = isWiwaranaAllowedForSubject(subject);
   const units = useMemo(() => getUnitsBySubject(subject), [subject]);
 
@@ -222,6 +224,13 @@ export function SubjectView({
 
       {/* Centered large bare white Subject title directly over the background */}
       <section className="mx-auto mt-10 flex w-full max-w-3xl flex-col items-center text-center sm:mt-14">
+        <span
+          data-testid="subject-header-badge"
+          className={`mb-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[10px] font-bold tracking-[0.14em] uppercase ${subjColors.pill}`}
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${subjColors.dot}`} aria-hidden="true" />
+          <span>{subjColors.shortTag}</span>
+        </span>
         <h1 className="text-[clamp(2.5rem,6vw,4.25rem)] font-extrabold leading-none tracking-[-0.045em] text-white">
           {meta.name}
         </h1>
@@ -293,6 +302,7 @@ export function SubjectView({
             aria-label="Subject sections"
             value={activeTab}
             onValueChange={(v) => setActiveTab(v as SubjectSubTab)}
+            activePillClassName={subjColors.tabActive}
             size="sm"
             fitMobile
             options={[
@@ -344,7 +354,7 @@ export function SubjectView({
               </div>
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
                 <div
-                  className="h-full rounded-full bg-white transition-[width] duration-300"
+                  className={`h-full rounded-full transition-[width] duration-300 ${subjColors.bar}`}
                   style={{ width: `${coverageStats.percent}%` }}
                 />
               </div>
@@ -474,7 +484,7 @@ export function SubjectView({
                                     aria-hidden="true"
                                     className={`mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] border transition-colors duration-[160ms] ${
                                       checked
-                                        ? 'border-white bg-white text-[#0A0A0C]'
+                                        ? subjColors.check
                                         : 'border-white/25 bg-white/[0.03] text-transparent'
                                     }`}
                                   >

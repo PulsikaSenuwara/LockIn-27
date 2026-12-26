@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 
-export type AppRouteView = 'home' | 'subject' | 'study' | 'papers' | 'mcq-session';
+export type AppRouteView = 'home' | 'subject' | 'study' | 'papers' | 'mcq-session' | 'planner';
 
 export interface BackNavSnapshot {
   routeView: AppRouteView;
@@ -18,6 +18,9 @@ export interface BackNavSnapshot {
   studyQuickLogOpen: boolean;
   studyAudioPopoverOpen: boolean;
   studyElapsedWorkSeconds: number;
+  plannerBlockModalOpen?: boolean;
+  plannerTargetPopoverOpen?: boolean;
+  plannerCopyPopoverOpen?: boolean;
 }
 
 export type BackAction =
@@ -33,11 +36,15 @@ export type BackAction =
   | 'close-study-exit-prompt'
   | 'close-study-quick-log'
   | 'close-study-audio-popover'
+  | 'close-planner-block-modal'
+  | 'close-planner-target-popover'
+  | 'close-planner-copy-popover'
   | 'exit-mcq'
   | 'prompt-study-exit'
   | 'exit-study-discard'
   | 'exit-papers-to-subject'
   | 'exit-subject-to-home'
+  | 'exit-planner-to-home'
   | 'allow-app-exit';
 
 export const EMPTY_BACK_NAV_SNAPSHOT: BackNavSnapshot = {
@@ -55,6 +62,9 @@ export const EMPTY_BACK_NAV_SNAPSHOT: BackNavSnapshot = {
   studyQuickLogOpen: false,
   studyAudioPopoverOpen: false,
   studyElapsedWorkSeconds: 0,
+  plannerBlockModalOpen: false,
+  plannerTargetPopoverOpen: false,
+  plannerCopyPopoverOpen: false,
 };
 
 /**
@@ -103,6 +113,14 @@ export function resolveBackAction(snapshot: BackNavSnapshot): BackAction {
     if (snapshot.studyAudioPopoverOpen) return 'close-study-audio-popover';
     // 3. Protect logged study time with exit confirm when elapsed > 0
     return snapshot.studyElapsedWorkSeconds > 0 ? 'prompt-study-exit' : 'exit-study-discard';
+  }
+
+  // 1d. Week Planner modals & popovers
+  if (snapshot.routeView === 'planner') {
+    if (snapshot.plannerBlockModalOpen) return 'close-planner-block-modal';
+    if (snapshot.plannerTargetPopoverOpen) return 'close-planner-target-popover';
+    if (snapshot.plannerCopyPopoverOpen) return 'close-planner-copy-popover';
+    return 'exit-planner-to-home';
   }
 
   // 4. Past Papers Hub -> Subject -> Dashboard
@@ -159,6 +177,12 @@ export function predictNextBackNavSnapshot(
       return { ...snapshot, studyQuickLogOpen: false };
     case 'close-study-audio-popover':
       return { ...snapshot, studyAudioPopoverOpen: false };
+    case 'close-planner-block-modal':
+      return { ...snapshot, plannerBlockModalOpen: false };
+    case 'close-planner-target-popover':
+      return { ...snapshot, plannerTargetPopoverOpen: false };
+    case 'close-planner-copy-popover':
+      return { ...snapshot, plannerCopyPopoverOpen: false };
     case 'exit-mcq':
       return {
         ...snapshot,
@@ -182,6 +206,14 @@ export function predictNextBackNavSnapshot(
       return { ...snapshot, routeView: 'subject' };
     case 'exit-subject-to-home':
       return { ...snapshot, routeView: 'home' };
+    case 'exit-planner-to-home':
+      return {
+        ...snapshot,
+        routeView: 'home',
+        plannerBlockModalOpen: false,
+        plannerTargetPopoverOpen: false,
+        plannerCopyPopoverOpen: false,
+      };
     case 'allow-app-exit':
       return snapshot;
   }

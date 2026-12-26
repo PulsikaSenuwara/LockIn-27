@@ -119,6 +119,29 @@ test('Priority 1 & 3: Study Mode closes popovers first, prompts exit when elapse
   assert.equal(resolveBackAction(zeroElapsed), 'exit-study-discard');
 });
 
+test('Week Planner closes Block modal -> Target popover -> Copy popover before returning to Dashboard', () => {
+  const s0 = snap({
+    routeView: 'planner',
+    plannerBlockModalOpen: true,
+    plannerTargetPopoverOpen: true,
+    plannerCopyPopoverOpen: true,
+  });
+  assert.equal(resolveBackAction(s0), 'close-planner-block-modal');
+
+  const s1 = predictNextBackNavSnapshot(s0, 'close-planner-block-modal');
+  assert.equal(resolveBackAction(s1), 'close-planner-target-popover');
+
+  const s2 = predictNextBackNavSnapshot(s1, 'close-planner-target-popover');
+  assert.equal(resolveBackAction(s2), 'close-planner-copy-popover');
+
+  const s3 = predictNextBackNavSnapshot(s2, 'close-planner-copy-popover');
+  assert.equal(resolveBackAction(s3), 'exit-planner-to-home');
+
+  const s4 = predictNextBackNavSnapshot(s3, 'exit-planner-to-home');
+  assert.equal(s4.routeView, 'home');
+  assert.equal(resolveBackAction(s4), 'allow-app-exit');
+});
+
 test('Priority 4 & 5: Past Papers Hub -> Subject -> Dashboard -> allow app exit', () => {
   const onPapers = snap({ routeView: 'papers' });
   assert.equal(resolveBackAction(onPapers), 'exit-papers-to-subject');

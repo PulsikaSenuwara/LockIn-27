@@ -1,8 +1,22 @@
 <!doctype html>
-<html lang="en" class="dark" data-theme="dark">
+<html lang="en" class="dark" data-theme="dark" data-subject-colors="off">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('lockin27_subject_colors');
+          var mode = saved === 'off' || saved === 'all' || saved === 'planner' ? saved : 'planner';
+          document.documentElement.setAttribute(
+            'data-subject-colors',
+            mode === 'all' ? 'on' : 'off',
+          );
+        } catch (_e) {
+          document.documentElement.setAttribute('data-subject-colors', 'off');
+        }
+      })();
+    </script>
     <title>LockIn 27</title>
     <meta
       name="description"

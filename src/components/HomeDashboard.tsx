@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowUpRight, Music2, Settings, X } from 'lucide-react';
+import { ArrowUpRight, CalendarRange, Music2, Settings, X } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import { WorkedHoursChart } from './WorkedHoursChart';
 import { ConsistencyHeatmapCard } from './ConsistencyHeatmapCard';
 import { TodoListCard } from './TodoListCard';
-import { SUBJECT_LIST } from '../data/syllabus';
+import { SUBJECT_LIST, getUnitsBySubject } from '../data/syllabus';
 import {
   getColomboCurrentYearMonth,
   type YearMonth,
@@ -15,6 +15,8 @@ import {
   shouldShowSpotifyConnectBanner,
 } from '../lib/spotify';
 import { sanitizeHomeCardOrder } from '../lib/storage';
+import { computeSubjectCoverage } from '../lib/syllabusProgress';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   HomeCardSectionId,
   HomeCardsConfig,
@@ -22,6 +24,7 @@ import type {
   StudySession,
   SubjectId,
   TodoItem,
+  UnitProgressRecord,
 } from '../types/lockin';
 import { formatDashboardGreeting } from '../lib/authValidation';
 import {
@@ -36,6 +39,7 @@ interface HomeDashboardProps {
   homeCards: HomeCardsConfig;
   homeCardOrder: readonly HomeCardSectionId[];
   sessions: readonly StudySession[];
+  unitStatuses: Record<string, UnitProgressRecord>;
   todos: readonly TodoItem[];
   spotifyTier: SpotifyTier;
   spotifyConnecting: boolean;
@@ -44,6 +48,7 @@ interface HomeDashboardProps {
   onToggleTodo: (id: string) => void;
   onDeleteTodo: (id: string) => void;
   onOpenSubject: (subject: SubjectId, sourceEl: Element | null) => void;
+  onOpenWeekPlanner: (sourceEl: Element | null) => void;
   onOpenSessionLog: () => void;
   onOpenSettings: () => void;
 }
@@ -53,6 +58,7 @@ export function HomeDashboard({
   homeCards,
   homeCardOrder,
   sessions,
+  unitStatuses,
   todos,
   spotifyTier,
   spotifyConnecting,
@@ -61,6 +67,7 @@ export function HomeDashboard({
   onToggleTodo,
   onDeleteTodo,
   onOpenSubject,
+  onOpenWeekPlanner,
   onOpenSessionLog,
   onOpenSettings,
 }: HomeDashboardProps) {
@@ -166,15 +173,27 @@ export function HomeDashboard({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          aria-label="Open Settings"
-          title="Settings"
-          className="obsidian-glass-interactive inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#A1A1AA] hover:text-white"
-        >
-          <Settings className="h-[17px] w-[17px]" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="home-week-planner-btn"
+            onClick={(e) => onOpenWeekPlanner(e.currentTarget)}
+            className="obsidian-glass-interactive inline-flex h-10 items-center gap-2 rounded-full px-3.5 text-xs font-medium text-[#D4D4D8] hover:text-white whitespace-nowrap shrink-0"
+          >
+            <CalendarRange className="h-3.5 w-3.5 text-[#A1A1AA]" aria-hidden="true" />
+            <span>Week Planner</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Open Settings"
+            title="Settings"
+            className="obsidian-glass-interactive inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#A1A1AA] hover:text-white"
+          >
+            <Settings className="h-[17px] w-[17px]" />
+          </button>
+        </div>
       </header>
 
       {/* Subtle dismissible Connect Spotify banner (only when disconnected & not dismissed) */}
@@ -252,6 +271,8 @@ export function HomeDashboard({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {SUBJECT_LIST.map((subject) => {
             const mins = subjectMinutes(subject.id);
+            const coverage = computeSubjectCoverage(getUnitsBySubject(subject.id), unitStatuses);
+            const subjColors = getSubjectColorClasses(subject.id);
             return (
               <button
                 key={subject.id}
@@ -260,8 +281,15 @@ export function HomeDashboard({
                 className="obsidian-glass-interactive group relative flex min-h-[132px] w-full flex-col justify-between rounded-[24px] p-5 text-left sm:min-h-[144px] sm:p-6"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <span className="text-xs font-medium tracking-[0.14em] text-[#71717A] transition-colors group-hover:text-[#A1A1AA]">
-                    {subject.shortCode}
+                  <span
+                    data-testid={`dashboard-subject-pill-${subject.id}`}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-[0.12em] uppercase ${subjColors.pill}`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${subjColors.dot}`}
+                      aria-hidden="true"
+                    />
+                    <span>{subjColors.shortTag}</span>
                   </span>
                   <ArrowUpRight className="h-5 w-5 text-[#52525B] transition-transform duration-[180ms] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-white" />
                 </div>
@@ -277,6 +305,12 @@ export function HomeDashboard({
                     </span>
                     {formatMinutesHuman(mins)} logged
                   </p>
+                  <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ${subjColors.bar}`}
+                      style={{ width: `${coverage.percent}%` }}
+                    />
+                  </div>
                 </div>
               </button>
             );

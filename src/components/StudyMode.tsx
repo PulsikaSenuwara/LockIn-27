@@ -30,6 +30,7 @@ import {
 import { SUBJECT_MAP, getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { ambientAudio } from '../lib/ambientAudio';
 import { formatTimerClock, getColomboDateKey } from '../lib/time';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   AmbientPresetId,
   AudioSourceMode,
@@ -155,12 +156,25 @@ export function StudyMode({
   }, []);
 
   const meta = SUBJECT_MAP[subject];
+  const subjColors = getSubjectColorClasses(subject);
   const units = useMemo(() => getUnitsBySubject(subject), [subject]);
   const selectedUnit = useMemo(
     () => units.find((u) => u.id === unitId) ?? null,
     [units, unitId],
   );
   const cfg = PRESET_CONFIG[preset];
+
+  // Progress fraction (0..1) for subtle subject-accented Focus Timer progress ring/stroke
+  const timerProgressFraction = useMemo(() => {
+    if (phase === 'break' && cfg.breakSeconds > 0) {
+      return Math.min(1, Math.max(0, phaseSeconds / cfg.breakSeconds));
+    }
+    if (cfg.workSeconds !== null && cfg.workSeconds > 0) {
+      return Math.min(1, Math.max(0, phaseSeconds / cfg.workSeconds));
+    }
+    // Stopwatch: calm 60-minute cycle progress
+    return Math.min(1, (elapsedWorkSeconds % 3600) / 3600);
+  }, [cfg.breakSeconds, cfg.workSeconds, elapsedWorkSeconds, phase, phaseSeconds]);
 
   // Display seconds: count-up for stopwatch, countdown for timed presets
   const displaySeconds = useMemo(() => {
@@ -498,8 +512,12 @@ export function StudyMode({
         className={`flex flex-wrap items-center justify-between gap-3 transition-opacity duration-[280ms] ${secondaryOpacity}`}
       >
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex h-8 items-center rounded-full border border-white/15 bg-white/[0.06] px-3.5 text-xs font-semibold tracking-wide text-white">
-            {meta.name}
+          <span
+            data-testid="study-subject-badge"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold tracking-wide ${subjColors.pill}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${subjColors.dot}`} aria-hidden="true" />
+            <span>{meta.name}</span>
           </span>
 
           <label htmlFor="study-unit-select" className="sr-only">
@@ -598,16 +616,43 @@ export function StudyMode({
           )}
         </div>
 
-        {/* Giant Rolling Tabular Timer */}
-        <div className="mt-6">
+        {/* Giant Rolling Tabular Timer + Subtle Subject-Accented Progress Stroke */}
+        <div className="mt-6 flex flex-col items-center">
           <RollingNumber
             value={formatTimerClock(displaySeconds)}
             ariaLabel={`Study timer ${formatTimerClock(displaySeconds)}`}
             className="text-[clamp(4.25rem,15vw,9.5rem)] font-extrabold leading-none tracking-[-0.05em] text-white"
           />
+
+          <svg
+            viewBox="0 0 280 6"
+            className="mt-5 h-1.5 w-52 overflow-visible sm:w-64"
+            aria-hidden="true"
+            data-testid="study-timer-progress-stroke"
+          >
+            <line
+              x1="3"
+              y1="3"
+              x2="277"
+              y2="3"
+              stroke="rgba(255,255,255,0.10)"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+            />
+            <line
+              x1="3"
+              y1="3"
+              x2={3 + 274 * Math.max(0.025, timerProgressFraction)}
+              y2="3"
+              className={`${subjColors.stroke} transition-all duration-500`}
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              opacity={isRunning || elapsedWorkSeconds > 0 ? 0.92 : 0.45}
+            />
+          </svg>
         </div>
 
-        <p className="mt-4 text-xs text-[#52525B] tabular-nums">
+        <p className="mt-3 text-xs text-[#52525B] tabular-nums">
           Logged this session: {formatTimerClock(elapsedWorkSeconds)}
           {phase === 'break' ? ' · On break' : isRunning ? ' · Locked in' : ' · Paused'}
         </p>

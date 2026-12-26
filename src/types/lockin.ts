@@ -260,3 +260,42 @@ export interface LockInStoreState {
   pinned_playlists: PinnedPlaylist[];
   app_settings: AppSettings;
 }
+
+// ============================================================================
+// Week Planner (Supabase: public.weekly_plans & public.weekly_plan_targets)
+// ============================================================================
+
+export type WeeklyPlanBlockType = 'study' | 'paper' | 'class' | 'task';
+
+export type WeeklyPlanSubject = 'bio' | 'chem' | 'phys' | 'general';
+
+export interface WeeklyPlanBlock {
+  id: string;
+  userId: string;
+  /** YYYY-MM-DD of Monday (Asia/Colombo) */
+  weekStart: string;
+  /** 0 = Monday .. 6 = Sunday */
+  dayOfWeek: number;
+  /** Optional 24h HH:MM start time; null for unscheduled blocks */
+  startTime: string | null;
+  durationMinutes: number;
+  title: string;
+  blockType: WeeklyPlanBlockType;
+  subject: WeeklyPlanSubject;
+  completed: boolean;
+  isRecurring: boolean;
+  sortOrder: number;
+  /** Optional linked syllabus unit or subtopic ID */
+  linkedUnitId: string | null;
+  /** Optional linked past paper pack ID (e.g. "physics-2024") */
+  linkedPaperId: string | null;
+  notes: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface WeeklyPlanTargets {
+  bioHours: number;
+  chemHours: number;
+  physHours: number;
+}

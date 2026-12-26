@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import type { StudySession } from '../types/lockin';
+import { SUBJECT_LIST } from '../data/syllabus';
 import {
   buildMonthlyAnalytics,
   canNavigateNextMonth,
@@ -12,7 +13,9 @@ import {
   type MonthlyDayDatum,
   type YearMonth,
 } from '../lib/monthlyAnalytics';
+import { getSessionColomboDateKey } from '../lib/studySessionsLog';
 import { formatMinutesHuman } from '../lib/time';
+import { getSubjectColorClasses } from '../theme/subjectColors';
 
 interface WorkedHoursChartProps {
   sessions: readonly StudySession[];
@@ -103,6 +106,29 @@ export function WorkedHoursChart({
 
   const xTickSet = useMemo(() => new Set(summary.xAxisTickDays), [summary.xAxisTickDays]);
   const monthlyHoursValue = formatMonthlyHoursValue(summary.totalMinutes);
+
+  const subjectBreakdown = useMemo(() => {
+    const monthPrefix = `${activeMonth.year}-${String(activeMonth.month).padStart(2, '0')}`;
+    const minutesBySubject: Record<'biology' | 'chemistry' | 'physics', number> = {
+      biology: 0,
+      chemistry: 0,
+      physics: 0,
+    };
+    for (const s of sessions) {
+      const dk = getSessionColomboDateKey(s);
+      if (activeDatum) {
+        if (dk !== activeDatum.dateKey) continue;
+      } else if (!dk.startsWith(monthPrefix)) {
+        continue;
+      }
+      if (s.subject in minutesBySubject) {
+        minutesBySubject[s.subject] += Math.max(0, s.durationSeconds) / 60;
+      }
+    }
+    const total =
+      minutesBySubject.biology + minutesBySubject.chemistry + minutesBySubject.physics;
+    return { minutesBySubject, total };
+  }, [activeDatum, activeMonth.month, activeMonth.year, sessions]);
 
   return (
     <section
@@ -394,6 +420,43 @@ export function WorkedHoursChart({
             );
           })}
         </svg>
+      </div>
+
+      {/* Compact subject breakdown (dots + tiny bar fills using centralized subject tokens) */}
+      <div
+        data-testid="worked-hours-subject-breakdown"
+        className="mt-3 grid grid-cols-3 gap-2.5 border-t border-white/[0.07] pt-3"
+      >
+        {SUBJECT_LIST.map((subject) => {
+          const mins = subjectBreakdown.minutesBySubject[subject.id];
+          const pct =
+            subjectBreakdown.total > 0
+              ? Math.round((mins / subjectBreakdown.total) * 100)
+              : 0;
+          const colors = getSubjectColorClasses(subject.id);
+          return (
+            <div key={subject.id} className="min-w-0">
+              <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
+                <span className="flex items-center gap-1.5 font-semibold tracking-[0.06em] text-[#D4D4D8]">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${colors.dot}`}
+                    aria-hidden="true"
+                  />
+                  <span>{colors.shortTag}</span>
+                </span>
+                <span className="truncate text-[#A1A1AA]">
+                  {mins > 0 ? formatMinutesHuman(mins) : '0m'}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-300 ${colors.bar}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
     </section>
   );

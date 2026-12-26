@@ -45,9 +45,13 @@ import type {
   TopicMedium,
 } from '../types/lockin';
 
+import type { SubjectColorsMode } from '../theme/subjectColors';
+
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
+  subjectColorsMode: SubjectColorsMode;
+  onChangeSubjectColorsMode: (mode: SubjectColorsMode) => void;
   pinnedPlaylists: PinnedPlaylist[];
   spotify: UseSpotifyAuthResult;
   supabaseAuth: UseSupabaseAuthResult;
@@ -65,6 +69,8 @@ interface SettingsModalProps {
 export function SettingsModal({
   open,
   settings,
+  subjectColorsMode,
+  onChangeSubjectColorsMode,
   pinnedPlaylists,
   spotify,
   supabaseAuth,
@@ -278,6 +284,30 @@ export function SettingsModal({
                   options={[
                     { value: 'en', label: 'English' },
                     { value: 'si', label: 'Sinhala' },
+                  ]}
+                />
+              </div>
+
+              {/* 1b. Subject Colors (Off | Planner | All) — instant CSS variable toggle */}
+              <div
+                data-testid="settings-subject-colors-section"
+                className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.18] pt-6"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-white">Subject Colors</p>
+                  <p className="mt-0.5 text-xs text-[#A1A1AA]">
+                    Color-code Biology, Chemistry, and Physics across the app
+                  </p>
+                </div>
+                <MonochromeTabs
+                  aria-label="Subject Colors mode"
+                  value={subjectColorsMode}
+                  onValueChange={(v) => onChangeSubjectColorsMode(v as SubjectColorsMode)}
+                  size="sm"
+                  options={[
+                    { value: 'off', label: 'Off' },
+                    { value: 'planner', label: 'Planner' },
+                    { value: 'all', label: 'All' },
                   ]}
                 />
               </div>

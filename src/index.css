@@ -462,3 +462,228 @@
     transform: none;
   }
 }
+
+/* ============================================================================
+ * Centralized Toggleable Subject Colors Token System
+ * - Default & [data-subject-colors="off"]: Pure Monochrome Fallback
+ * - [data-subject-colors="on"]: Option 1 Dark Translucent Pastel Tints
+ *   (Applied on document.documentElement in "All" mode, or scoped to Week Planner
+ *    in "Planner" mode — instant zero-reload switching)
+ * ============================================================================ */
+
+:root,
+[data-subject-colors='off'] {
+  /* Biology — Monochrome Fallback */
+  --subj-bio-accent: #e4e4e7;
+  --subj-bio-tint: rgba(255, 255, 255, 0.06);
+  --subj-bio-border: rgba(255, 255, 255, 0.16);
+  --subj-bio-text: #f4f4f5;
+  --subj-bio-class-fill: rgba(113, 113, 122, 0.14);
+  --subj-bio-class-border: rgba(113, 113, 122, 0.40);
+  --subj-bio-class-text: #a1a1aa;
+
+  /* Chemistry — Monochrome Fallback */
+  --subj-chem-accent: #d4d4d8;
+  --subj-chem-tint: rgba(255, 255, 255, 0.06);
+  --subj-chem-border: rgba(255, 255, 255, 0.16);
+  --subj-chem-text: #e4e4e7;
+  --subj-chem-class-fill: rgba(113, 113, 122, 0.14);
+  --subj-chem-class-border: rgba(113, 113, 122, 0.40);
+  --subj-chem-class-text: #a1a1aa;
+
+  /* Physics — Monochrome Fallback */
+  --subj-phys-accent: #a1a1aa;
+  --subj-phys-tint: rgba(255, 255, 255, 0.06);
+  --subj-phys-border: rgba(255, 255, 255, 0.16);
+  --subj-phys-text: #e4e4e7;
+  --subj-phys-class-fill: rgba(113, 113, 122, 0.14);
+  --subj-phys-class-border: rgba(113, 113, 122, 0.40);
+  --subj-phys-class-text: #a1a1aa;
+
+  /* School / General — Monochrome Fallback */
+  --subj-general-accent: #a1a1aa;
+  --subj-general-tint: rgba(255, 255, 255, 0.05);
+  --subj-general-border: rgba(255, 255, 255, 0.14);
+  --subj-general-text: #d4d4d8;
+  --subj-general-class-fill: rgba(82, 82, 91, 0.18);
+  --subj-general-class-border: rgba(113, 113, 122, 0.42);
+  --subj-general-class-text: #a1a1aa;
+}
+
+[data-subject-colors='on'] {
+  /* Biology (bio — Light Mint Green) */
+  --subj-bio-accent: #86efac;
+  --subj-bio-tint: rgba(134, 239, 172, 0.14);
+  --subj-bio-border: rgba(134, 239, 172, 0.25);
+  --subj-bio-text: #dcfce7;
+  --subj-bio-class-fill: rgba(79, 127, 99, 0.16);
+  --subj-bio-class-border: rgba(110, 155, 128, 0.45);
+  --subj-bio-class-text: #a8c8b5;
+
+  /* Chemistry (chem — Light Sky Blue) */
+  --subj-chem-accent: #93c5fd;
+  --subj-chem-tint: rgba(147, 197, 253, 0.14);
+  --subj-chem-border: rgba(147, 197, 253, 0.25);
+  --subj-chem-text: #dbeafe;
+  --subj-chem-class-fill: rgba(76, 107, 130, 0.18);
+  --subj-chem-class-border: rgba(110, 145, 170, 0.45);
+  --subj-chem-class-text: #a9c2d4;
+
+  /* Physics (phys — Light Butter Yellow) */
+  --subj-phys-accent: #fde68a;
+  --subj-phys-tint: rgba(253, 230, 138, 0.14);
+  --subj-phys-border: rgba(253, 230, 138, 0.25);
+  --subj-phys-text: #fef3c7;
+  --subj-phys-class-fill: rgba(138, 112, 66, 0.18);
+  --subj-phys-class-border: rgba(168, 138, 86, 0.45);
+  --subj-phys-class-text: #d4c29f;
+
+  /* School / General — Neutral Cool Silver */
+  --subj-general-accent: #cbd5e1;
+  --subj-general-tint: rgba(203, 213, 225, 0.10);
+  --subj-general-border: rgba(203, 213, 225, 0.22);
+  --subj-general-text: #e2e8f0;
+  --subj-general-class-fill: rgba(82, 82, 91, 0.18);
+  --subj-general-class-border: rgba(113, 113, 122, 0.42);
+  --subj-general-class-text: #a1a1aa;
+}
+
+/* Week Planner Block Surfaces (driven purely by centralized CSS custom properties) */
+.wp-block-bio-self {
+  background-color: var(--subj-bio-tint);
+  border: 1px solid var(--subj-bio-border);
+  border-left: 3px solid var(--subj-bio-accent);
+  color: var(--subj-bio-text);
+}
+.wp-block-bio-class {
+  background-color: var(--subj-bio-class-fill);
+  border: 1px dashed var(--subj-bio-class-border);
+  color: var(--subj-bio-class-text);
+}
+
+.wp-block-chem-self {
+  background-color: var(--subj-chem-tint);
+  border: 1px solid var(--subj-chem-border);
+  border-left: 3px solid var(--subj-chem-accent);
+  color: var(--subj-chem-text);
+}
+.wp-block-chem-class {
+  background-color: var(--subj-chem-class-fill);
+  border: 1px dashed var(--subj-chem-class-border);
+  color: var(--subj-chem-class-text);
+}
+
+.wp-block-phys-self {
+  background-color: var(--subj-phys-tint);
+  border: 1px solid var(--subj-phys-border);
+  border-left: 3px solid var(--subj-phys-accent);
+  color: var(--subj-phys-text);
+}
+.wp-block-phys-class {
+  background-color: var(--subj-phys-class-fill);
+  border: 1px dashed var(--subj-phys-class-border);
+  color: var(--subj-phys-class-text);
+}
+
+.wp-block-general-self {
+  background-color: var(--subj-general-tint);
+  border: 1px solid var(--subj-general-border);
+  border-left: 3px solid var(--subj-general-accent);
+  color: var(--subj-general-text);
+}
+.wp-block-general-class {
+  background-color: var(--subj-general-class-fill);
+  border: 1px dashed var(--subj-general-class-border);
+  color: var(--subj-general-class-text);
+}
+
+/* Week Planner & App-wide Progress Bars */
+.wp-bar-bio,
+.subj-bar-bio {
+  background-color: var(--subj-bio-accent);
+}
+.wp-bar-chem,
+.subj-bar-chem {
+  background-color: var(--subj-chem-accent);
+}
+.wp-bar-phys,
+.subj-bar-phys {
+  background-color: var(--subj-phys-accent);
+}
+
+/* High-signal Subject Accent Utilities (Pills, Dots, Text, Checkmarks, Active Tabs, Focus Ring) */
+.subj-pill-bio {
+  background-color: var(--subj-bio-tint);
+  border-color: var(--subj-bio-border);
+  color: var(--subj-bio-text);
+}
+.subj-pill-chem {
+  background-color: var(--subj-chem-tint);
+  border-color: var(--subj-chem-border);
+  color: var(--subj-chem-text);
+}
+.subj-pill-phys {
+  background-color: var(--subj-phys-tint);
+  border-color: var(--subj-phys-border);
+  color: var(--subj-phys-text);
+}
+
+.subj-dot-bio {
+  background-color: var(--subj-bio-accent);
+}
+.subj-dot-chem {
+  background-color: var(--subj-chem-accent);
+}
+.subj-dot-phys {
+  background-color: var(--subj-phys-accent);
+}
+
+.subj-text-bio {
+  color: var(--subj-bio-accent);
+}
+.subj-text-chem {
+  color: var(--subj-chem-accent);
+}
+.subj-text-phys {
+  color: var(--subj-phys-accent);
+}
+
+.subj-check-bio {
+  border-color: var(--subj-bio-accent);
+  background-color: var(--subj-bio-accent);
+  color: #0a0a0c;
+}
+.subj-check-chem {
+  border-color: var(--subj-chem-accent);
+  background-color: var(--subj-chem-accent);
+  color: #0a0a0c;
+}
+.subj-check-phys {
+  border-color: var(--subj-phys-accent);
+  background-color: var(--subj-phys-accent);
+  color: #0a0a0c;
+}
+
+.subj-tab-active-bio {
+  border-color: var(--subj-bio-border);
+  background-color: var(--subj-bio-tint);
+}
+.subj-tab-active-chem {
+  border-color: var(--subj-chem-border);
+  background-color: var(--subj-chem-tint);
+}
+.subj-tab-active-phys {
+  border-color: var(--subj-phys-border);
+  background-color: var(--subj-phys-tint);
+}
+
+.subj-stroke-bio {
+  stroke: var(--subj-bio-accent);
+}
+.subj-stroke-chem {
+  stroke: var(--subj-chem-accent);
+}
+.subj-stroke-phys {
+  stroke: var(--subj-phys-accent);
+}
+

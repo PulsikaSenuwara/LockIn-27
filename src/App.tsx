@@ -18,7 +18,12 @@ import { McqModePickerModal } from './components/McqModePickerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StudySessionsLogModal } from './components/StudySessionsLogModal';
 import { AuthScreen } from './components/AuthScreen';
-import { SUBJECT_MAP } from './data/syllabus';
+import {
+  WeekPlannerView,
+  type PlannerBackCommand,
+  type PlannerBackOverlayState,
+} from './components/WeekPlannerView';
+import { SUBJECT_MAP, SYLLABUS_UNITS } from './data/syllabus';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useSpotifyAuth } from './hooks/useSpotify';
 import { useSupabaseAuth } from './hooks/useSupabaseAuth';
@@ -68,8 +73,15 @@ import {
 } from './lib/supabase';
 import type { SessionFilterSubject } from './lib/studySessionsLog';
 import { DEFAULT_EXAM_DATE, getColomboDateKey } from './lib/time';
+import { plannerSubjectToAppSubject } from './lib/weekPlanner';
 import { pushNativeWidgetSummary } from './lib/widgetBridge';
 import { buildLiveWidgetPayloadFromStore } from './lib/widgetSummary';
+import {
+  applySubjectColorsMode,
+  readSubjectColorsMode,
+  writeSubjectColorsMode,
+  type SubjectColorsMode,
+} from './theme/subjectColors';
 import type {
   AmbientPresetId,
   AppSettings,
@@ -85,10 +97,12 @@ import type {
   SubjectId,
   TopicMedium,
   UnitProgressRecord,
+  WeeklyPlanBlock,
 } from './types/lockin';
 
 type RouteState =
   | { view: 'home' }
+  | { view: 'planner' }
   | { view: 'subject'; subject: SubjectId }
   | { view: 'study'; subject: SubjectId; unitId: string | null }
   | { view: 'papers'; subject: SubjectId }
@@ -113,6 +127,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
   const [adminMode, setAdminMode] = useState<boolean>(() => readAdminModePreference());
+  const [subjectColorsMode, setSubjectColorsMode] = useState<SubjectColorsMode>(() =>
+    readSubjectColorsMode(),
+  );
   const [sessionLogOpen, setSessionLogOpen] = useState(false);
   const [sessionLogInitialSubject, setSessionLogInitialSubject] =
     useState<SessionFilterSubject>('all');
@@ -136,6 +153,11 @@ export default function App() {
     audioPopoverOpen: false,
     elapsedWorkSeconds: 0,
   });
+  const [plannerBackState, setPlannerBackState] = useState<PlannerBackOverlayState>({
+    blockModalOpen: false,
+    targetPopoverOpen: false,
+    copyPopoverOpen: false,
+  });
   const [viewReveal, setViewReveal] = useState<{
     originX: number;
     originY: number;
@@ -151,6 +173,7 @@ export default function App() {
   routeRef.current = route;
   const mcqBackActionRef = useRef<((cmd: McqBackCommand) => void) | null>(null);
   const studyBackActionRef = useRef<((cmd: StudyBackCommand) => void) | null>(null);
+  const plannerBackActionRef = useRef<((cmd: PlannerBackCommand) => void) | null>(null);
   const historyGuardArmedRef = useRef(false);
   const ignoringProgrammaticPopRef = useRef(false);
   const ignorePopResetTimerRef = useRef<number | null>(null);
@@ -260,6 +283,11 @@ export default function App() {
         audioPopoverOpen: false,
         elapsedWorkSeconds: 0,
       });
+      setPlannerBackState({
+        blockModalOpen: false,
+        targetPopoverOpen: false,
+        copyPopoverOpen: false,
+      });
       setCloudSettingsHydratedUserId(null);
       setCloudSpotifyRefreshToken(null);
       setPaperPacks([]);
@@ -289,6 +317,17 @@ export default function App() {
         setViewReveal(null);
       }
     });
+  }, []);
+
+  // Apply Subject Colors mode immediately to document.documentElement (zero reload)
+  useEffect(() => {
+    applySubjectColorsMode(subjectColorsMode);
+  }, [subjectColorsMode]);
+
+  const handleChangeSubjectColorsMode = useCallback((nextMode: SubjectColorsMode) => {
+    setSubjectColorsMode(nextMode);
+    writeSubjectColorsMode(nextMode);
+    applySubjectColorsMode(nextMode);
   }, []);
 
   // Strict fallback: guarantee the splash screen unmounts within 1200ms
@@ -778,6 +817,46 @@ export default function App() {
     [navigateWithSweep, supabaseAuth.user],
   );
 
+  const handleStartPlannerBlock = useCallback(
+    (block: WeeklyPlanBlock, sourceEl: Element | null) => {
+      const appSubject = plannerSubjectToAppSubject(block.subject);
+
+      // Paper blocks (or any block with linked_paper_id) jump straight into MCQ Mode
+      if (block.linkedPaperId) {
+        const matchedPack = paperPacks.find((p) => p.id === block.linkedPaperId);
+        if (matchedPack) {
+          handleRequestStartPaper(matchedPack, 'papers', sourceEl);
+          return;
+        }
+      }
+      if (block.blockType === 'paper' && appSubject) {
+        navigateWithSweep({ view: 'papers', subject: appSubject }, sourceEl);
+        return;
+      }
+
+      // Otherwise open Focus Timer (Study Mode) pre-selected to the block's subject & linked unit
+      const targetSubject: SubjectId = appSubject ?? 'biology';
+      let resolvedUnitId: string | null = null;
+      if (block.linkedUnitId) {
+        const directUnit = SYLLABUS_UNITS.find(
+          (u) => u.subject === targetSubject && u.id === block.linkedUnitId,
+        );
+        if (directUnit) {
+          resolvedUnitId = directUnit.id;
+        } else {
+          const parentUnit = SYLLABUS_UNITS.find(
+            (u) =>
+              u.subject === targetSubject &&
+              u.subtopics.some((s) => s.id === block.linkedUnitId),
+          );
+          if (parentUnit) resolvedUnitId = parentUnit.id;
+        }
+      }
+      navigateWithSweep({ view: 'study', subject: targetSubject, unitId: resolvedUnitId }, sourceEl);
+    },
+    [handleRequestStartPaper, navigateWithSweep, paperPacks],
+  );
+
   const authGateState = resolveAuthGateState({
     loading: supabaseAuth.loading,
     hasUser: Boolean(supabaseAuth.user),
@@ -802,6 +881,9 @@ export default function App() {
         studyQuickLogOpen: route.view === 'study' && studyBackState.quickLogOpen,
         studyAudioPopoverOpen: route.view === 'study' && studyBackState.audioPopoverOpen,
         studyElapsedWorkSeconds: route.view === 'study' ? studyBackState.elapsedWorkSeconds : 0,
+        plannerBlockModalOpen: route.view === 'planner' && plannerBackState.blockModalOpen,
+        plannerTargetPopoverOpen: route.view === 'planner' && plannerBackState.targetPopoverOpen,
+        plannerCopyPopoverOpen: route.view === 'planner' && plannerBackState.copyPopoverOpen,
       }
     : {
         routeView: 'home',
@@ -819,6 +901,9 @@ export default function App() {
         studyQuickLogOpen: false,
         studyAudioPopoverOpen: false,
         studyElapsedWorkSeconds: 0,
+        plannerBlockModalOpen: false,
+        plannerTargetPopoverOpen: false,
+        plannerCopyPopoverOpen: false,
       };
   const backNavSnapshotRef = useRef<BackNavSnapshot>(backNavSnapshot);
   backNavSnapshotRef.current = backNavSnapshot;
@@ -859,6 +944,11 @@ export default function App() {
       case 'close-mcq-wiwarana':
         mcqBackActionRef.current?.(action);
         break;
+      case 'close-planner-block-modal':
+      case 'close-planner-target-popover':
+      case 'close-planner-copy-popover':
+        plannerBackActionRef.current?.(action);
+        break;
       case 'exit-mcq':
         if (mcqBackActionRef.current) {
           mcqBackActionRef.current('exit-mcq');
@@ -888,6 +978,7 @@ export default function App() {
         }
         break;
       case 'exit-subject-to-home':
+      case 'exit-planner-to-home':
         navigateBackToView({ view: 'home' });
         break;
     }
@@ -1013,7 +1104,7 @@ export default function App() {
         {/* Permanent desktop-only monochrome wireframe cursor spaceship (auto-hidden on touch, Study Mode & Fullscreen MCQ Mode) */}
         <CursorSpaceship
           enabled={true}
-          routeView={isAuthenticated ? route.view : 'home'}
+          routeView={isAuthenticated && route.view !== 'planner' ? route.view : 'home'}
           sweeping={isSweeping || overlayOpen || sessionLogOpen}
         />
 
@@ -1031,13 +1122,15 @@ export default function App() {
             key={
               route.view === 'home'
                 ? 'home'
-                : route.view === 'subject'
-                  ? `subject-${route.subject}`
-                  : route.view === 'study'
-                    ? `study-${route.subject}`
-                    : route.view === 'papers'
-                      ? `papers-${route.subject}`
-                      : `mcq-session-${route.pack.id}`
+                : route.view === 'planner'
+                  ? 'planner'
+                  : route.view === 'subject'
+                    ? `subject-${route.subject}`
+                    : route.view === 'study'
+                      ? `study-${route.subject}`
+                      : route.view === 'papers'
+                        ? `papers-${route.subject}`
+                        : `mcq-session-${route.pack.id}`
             }
             data-testid="active-view-stage"
             className={
@@ -1055,6 +1148,7 @@ export default function App() {
               <HomeDashboard
                 displayName={supabaseAuth.displayName}
                 sessions={store.study_sessions}
+                unitStatuses={store.unit_statuses}
                 todos={store.todos}
                 homeCards={store.app_settings.homeCards}
                 homeCardOrder={store.app_settings.homeCardOrder}
@@ -1073,10 +1167,30 @@ export default function App() {
                 onOpenSubject={(subject, sourceEl) =>
                   navigateWithSweep({ view: 'subject', subject }, sourceEl)
                 }
+                onOpenWeekPlanner={(sourceEl) =>
+                  navigateWithSweep({ view: 'planner' }, sourceEl)
+                }
                 onOpenSessionLog={() => handleOpenSessionLog('all')}
                 onOpenSettings={() => {
                   setSettingsOpen(true);
                 }}
+              />
+            )}
+
+            {route.view === 'planner' && supabaseAuth.user && (
+              <WeekPlannerView
+                userId={supabaseAuth.user.id}
+                topicMedium={store.app_settings.topicMedium}
+                subjectColorsMode={subjectColorsMode}
+                localSessions={store.study_sessions}
+                paperPacks={paperPacks}
+                onBack={(sourceEl) => navigateWithSweep({ view: 'home' }, sourceEl)}
+                onOpenSettings={() => {
+                  setSettingsOpen(true);
+                }}
+                onStartBlock={handleStartPlannerBlock}
+                onBackStateChange={setPlannerBackState}
+                backActionRef={plannerBackActionRef}
               />
             )}
 
@@ -1295,6 +1409,8 @@ export default function App() {
             <SettingsModal
               open={settingsOpen}
               settings={store.app_settings}
+              subjectColorsMode={subjectColorsMode}
+              onChangeSubjectColorsMode={handleChangeSubjectColorsMode}
               pinnedPlaylists={store.pinned_playlists}
               spotify={spotify}
               supabaseAuth={supabaseAuth}
