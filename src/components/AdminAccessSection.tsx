@@ -294,7 +294,7 @@ export function AdminAccessSection({
                                 type="button"
                                 disabled={isRevoking}
                                 onClick={() => void handleConfirmRevoke(entry)}
-                                className="inline-flex h-7 items-center rounded-lg bg-white px-2 text-[11px] font-semibold text-[#0A0A0C] transition-colors duration-[180ms] hover:bg-[#E4E4E7] disabled:opacity-50"
+                                className="inline-flex h-7 items-center rounded-lg border border-rose-500/40 bg-rose-600 px-2 text-[11px] font-semibold text-white transition-colors duration-[180ms] hover:bg-rose-500 disabled:opacity-50"
                               >
                                 {isRevoking ? 'Removing…' : 'Confirm'}
                               </button>
@@ -316,7 +316,7 @@ export function AdminAccessSection({
                                 setActionFeedback(null);
                                 setConfirmRevokeId(entry.userId);
                               }}
-                              className="inline-flex h-7 items-center rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white disabled:opacity-40"
+                              className="inline-flex h-7 items-center rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-40"
                             >
                               Remove
                             </button>

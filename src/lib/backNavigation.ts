@@ -9,6 +9,7 @@ export interface BackNavSnapshot {
   settingsOpen: boolean;
   sessionLogOpen: boolean;
   authModalOpen: boolean;
+  demoPaperGateOpen?: boolean;
   mcqModePickerOpen?: boolean;
   mcqTimeUpOpen?: boolean;
   mcqSubmitSheetOpen: boolean;
@@ -28,6 +29,7 @@ export type BackAction =
   | 'close-settings-modal'
   | 'close-session-log-modal'
   | 'close-auth-modal'
+  | 'close-demo-paper-gate'
   | 'close-mcq-mode-picker'
   | 'close-mcq-time-up'
   | 'close-mcq-submit-sheet'
@@ -53,6 +55,7 @@ export const EMPTY_BACK_NAV_SNAPSHOT: BackNavSnapshot = {
   settingsOpen: false,
   sessionLogOpen: false,
   authModalOpen: false,
+  demoPaperGateOpen: false,
   mcqModePickerOpen: false,
   mcqTimeUpOpen: false,
   mcqSubmitSheetOpen: false,
@@ -91,6 +94,9 @@ export function resolveBackAction(snapshot: BackNavSnapshot): BackAction {
   }
   if (snapshot.authModalOpen) {
     return 'close-auth-modal';
+  }
+  if (snapshot.demoPaperGateOpen) {
+    return 'close-demo-paper-gate';
   }
   if (snapshot.mcqModePickerOpen) {
     return 'close-mcq-mode-picker';
@@ -161,6 +167,8 @@ export function predictNextBackNavSnapshot(
       return { ...snapshot, sessionLogOpen: false };
     case 'close-auth-modal':
       return { ...snapshot, authModalOpen: false };
+    case 'close-demo-paper-gate':
+      return { ...snapshot, demoPaperGateOpen: false };
     case 'close-mcq-mode-picker':
       return { ...snapshot, mcqModePickerOpen: false };
     case 'close-mcq-time-up':

@@ -47,6 +47,11 @@ import type {
 
 interface SettingsModalProps {
   open: boolean;
+  isDemoMode?: boolean;
+  demoDisplayName?: string;
+  onDemoDisplayNameChange?: (name: string) => void;
+  onDemoSignUp?: () => void;
+  onExitDemo?: () => void;
   settings: AppSettings;
   pinnedPlaylists: PinnedPlaylist[];
   spotify: UseSpotifyAuthResult;
@@ -64,6 +69,11 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   open,
+  isDemoMode = false,
+  demoDisplayName,
+  onDemoDisplayNameChange,
+  onDemoSignUp,
+  onExitDemo,
   settings,
   pinnedPlaylists,
   spotify,
@@ -91,7 +101,8 @@ export function SettingsModal({
   const [playlistError, setPlaylistError] = useState<string | null>(null);
   const [widgetAction, setWidgetAction] = useState<'refresh' | null>(null);
   const [widgetNotice, setWidgetNotice] = useState<string | null>(null);
-  const [nameInput, setNameInput] = useState<string>(supabaseAuth.displayName ?? '');
+  const activeDisplayName = isDemoMode ? (demoDisplayName ?? 'Demo') : (supabaseAuth.displayName ?? '');
+  const [nameInput, setNameInput] = useState<string>(activeDisplayName);
   const [nameSaving, setNameSaving] = useState(false);
   const [nameFeedback, setNameFeedback] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -104,9 +115,9 @@ export function SettingsModal({
       setNameFeedback(null);
       setNameError(null);
     } else {
-      setNameInput(supabaseAuth.displayName ?? '');
+      setNameInput(activeDisplayName);
     }
-  }, [onInstallModalOpenChange, open, supabaseAuth.displayName]);
+  }, [activeDisplayName, onInstallModalOpenChange, open]);
 
   const handleSaveDisplayName = async (e: FormEvent) => {
     e.preventDefault();
@@ -115,6 +126,12 @@ export function SettingsModal({
     const check = validateDisplayName(nameInput);
     if (!check.valid) {
       setNameError(check.error);
+      return;
+    }
+    if (isDemoMode) {
+      onDemoDisplayNameChange?.(check.name);
+      setNameInput(check.name);
+      setNameFeedback('Name updated for this demo session.');
       return;
     }
     setNameSaving(true);
@@ -739,7 +756,7 @@ export function SettingsModal({
                               type="button"
                               onClick={() => onRemovePinnedPlaylist(pl.id)}
                               aria-label={`Remove ${pl.name}`}
-                              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-white/10 hover:text-white"
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors duration-[180ms] hover:bg-rose-500/10 hover:text-rose-300"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -751,129 +768,177 @@ export function SettingsModal({
                 </div>
               </div>
 
-              {/* 6. Cloud Account (Supabase Open Registration) */}
-              <div
-                data-testid="settings-supabase-section"
-                className="border-t border-white/[0.18] pt-6"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Cloud className="h-4 w-4 text-[#A1A1AA]" />
-                    <p className="text-sm font-medium text-white">Cloud Sync &amp; Account</p>
-                  </div>
-                  <span
-                    data-testid="supabase-status-badge"
-                    className="inline-flex h-6 items-center rounded-full border border-white/30 bg-white/12 px-2.5 text-[11px] font-medium text-white"
-                  >
-                    {supabaseAuth.isAdmin && adminMode ? 'Synced · Admin' : 'Synced'}
-                  </span>
-                </div>
-
-                {supabaseAuth.user && (
-                  <div className="mt-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-medium text-white">
-                        {supabaseAuth.user.email}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
-                        Private progress synced with strict row-level security.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        void supabaseAuth.signOut();
-                      }}
-                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3 text-xs font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      <span>Sign Out</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* 6b. Admin Mode & Admin Access (Strictly visible to verified public.app_admins only) */}
-              {shouldShowAdminAccessSection({
-                supabaseConfigured: supabaseAuth.configured,
-                isAuthenticated: Boolean(supabaseAuth.user),
-                isAdmin: supabaseAuth.isAdmin,
-              }) &&
-                supabaseAuth.user && (
-                  <AdminAccessSection
-                    open={open}
-                    currentUserId={supabaseAuth.user.id}
-                    isAdmin={supabaseAuth.isAdmin}
-                    supabaseConfigured={supabaseAuth.configured}
-                    adminMode={adminMode}
-                    onToggleAdminMode={onToggleAdminMode}
-                  />
-                )}
-
-              {/* 7. Native Android Home Widget Status (Capacitor Android APK only) */}
-              {supabaseAuth.isNativeWidgetHost && (
+              {/* 6. Account Section (Demo Account notice in Demo Mode; Cloud Sync & Sign Out for real users) */}
+              {isDemoMode ? (
                 <div
-                  data-testid="settings-android-widget-row"
+                  data-testid="settings-demo-account-section"
                   className="border-t border-white/[0.18] pt-6"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
-                    <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <User className="h-4 w-4 text-[#A1A1AA]" />
+                      <p className="text-sm font-medium text-white">Demo Account</p>
+                    </div>
+                    <span className="inline-flex h-6 items-center rounded-full border border-white/25 bg-white/[0.08] px-2.5 text-[11px] font-medium text-[#E4E4E7]">
+                      Demo Mode
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-[#A1A1AA]">
+                    You&apos;re exploring LockIn 27 with sample data. Changes stay in memory and
+                    won&apos;t be saved. Create a free account to unlock past papers and sync across
+                    devices.
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      data-testid="settings-demo-signup-btn"
+                      onClick={() => {
+                        onClose();
+                        onDemoSignUp?.();
+                      }}
+                      className="inline-flex h-10 items-center justify-center rounded-full bg-white px-5 text-xs font-semibold text-black transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+                    >
+                      Sign Up
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="settings-demo-exit-btn"
+                      onClick={() => {
+                        onClose();
+                        onExitDemo?.();
+                      }}
+                      className="inline-flex h-10 items-center justify-center rounded-full border border-white/18 bg-white/[0.04] px-4 text-xs font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/30 hover:text-white"
+                    >
+                      Exit Demo
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div
+                    data-testid="settings-supabase-section"
+                    className="border-t border-white/[0.18] pt-6"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <Cloud className="h-4 w-4 text-[#A1A1AA]" />
+                        <p className="text-sm font-medium text-white">Cloud Sync &amp; Account</p>
+                      </div>
                       <span
-                        aria-hidden="true"
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          supabaseAuth.user && supabaseAuth.widgetConnected
-                            ? 'bg-white'
-                            : 'bg-[#52525B]'
-                        }`}
-                      />
-                      <p className="truncate text-xs font-medium text-white">
-                        Android Widget ·{' '}
-                        <span className="font-normal text-[#A1A1AA]">
-                          {!supabaseAuth.user
-                            ? 'Sign in to connect'
-                            : supabaseAuth.widgetSyncing
-                              ? 'Syncing…'
-                              : widgetNotice
-                                ? widgetNotice
-                                : supabaseAuth.widgetConnected
-                                  ? 'Connected'
-                                  : 'Pending sync'}
-                        </span>
-                      </p>
+                        data-testid="supabase-status-badge"
+                        className="inline-flex h-6 items-center rounded-full border border-white/30 bg-white/12 px-2.5 text-[11px] font-medium text-white"
+                      >
+                        {supabaseAuth.isAdmin && adminMode ? 'Synced · Admin' : 'Synced'}
+                      </span>
                     </div>
 
                     {supabaseAuth.user && (
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="mt-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-white">
+                            {supabaseAuth.user.email}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-[#A1A1AA]">
+                            Private progress synced with strict row-level security.
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          disabled={widgetAction !== null || supabaseAuth.widgetSyncing}
-                          onClick={async () => {
-                            setWidgetAction('refresh');
-                            const ok = await supabaseAuth.refreshAndroidWidget();
-                            setWidgetAction(null);
-                            if (ok) {
-                              setWidgetNotice('Refreshed');
-                              if (widgetNoticeTimerRef.current !== null) {
-                                window.clearTimeout(widgetNoticeTimerRef.current);
-                              }
-                              widgetNoticeTimerRef.current = window.setTimeout(() => {
-                                widgetNoticeTimerRef.current = null;
-                                setWidgetNotice(null);
-                              }, 2000);
-                            }
+                          onClick={() => {
+                            onClose();
+                            void supabaseAuth.signOut();
                           }}
-                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white disabled:opacity-50"
+                          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3 text-xs font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
                         >
-                          <RefreshCw
-                            className={`h-3 w-3 ${widgetAction === 'refresh' ? 'animate-spin' : ''}`}
-                          />
-                          <span>Refresh Widget</span>
+                          <LogOut className="h-3.5 w-3.5" />
+                          <span>Sign Out</span>
                         </button>
                       </div>
                     )}
                   </div>
-                </div>
+
+                  {/* 6b. Admin Mode & Admin Access (Strictly visible to verified public.app_admins only) */}
+                  {shouldShowAdminAccessSection({
+                    supabaseConfigured: supabaseAuth.configured,
+                    isAuthenticated: Boolean(supabaseAuth.user),
+                    isAdmin: supabaseAuth.isAdmin,
+                  }) &&
+                    supabaseAuth.user && (
+                      <AdminAccessSection
+                        open={open}
+                        currentUserId={supabaseAuth.user.id}
+                        isAdmin={supabaseAuth.isAdmin}
+                        supabaseConfigured={supabaseAuth.configured}
+                        adminMode={adminMode}
+                        onToggleAdminMode={onToggleAdminMode}
+                      />
+                    )}
+
+                  {/* 7. Native Android Home Widget Status (Capacitor Android APK only — hidden in Demo Mode) */}
+                  {supabaseAuth.isNativeWidgetHost && (
+                    <div
+                      data-testid="settings-android-widget-row"
+                      className="border-t border-white/[0.18] pt-6"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              supabaseAuth.user && supabaseAuth.widgetConnected
+                                ? 'bg-white'
+                                : 'bg-[#52525B]'
+                            }`}
+                          />
+                          <p className="truncate text-xs font-medium text-white">
+                            Android Widget ·{' '}
+                            <span className="font-normal text-[#A1A1AA]">
+                              {!supabaseAuth.user
+                                ? 'Sign in to connect'
+                                : supabaseAuth.widgetSyncing
+                                  ? 'Syncing…'
+                                  : widgetNotice
+                                    ? widgetNotice
+                                    : supabaseAuth.widgetConnected
+                                      ? 'Connected'
+                                      : 'Pending sync'}
+                            </span>
+                          </p>
+                        </div>
+
+                        {supabaseAuth.user && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={widgetAction !== null || supabaseAuth.widgetSyncing}
+                              onClick={async () => {
+                                setWidgetAction('refresh');
+                                const ok = await supabaseAuth.refreshAndroidWidget();
+                                setWidgetAction(null);
+                                if (ok) {
+                                  setWidgetNotice('Refreshed');
+                                  if (widgetNoticeTimerRef.current !== null) {
+                                    window.clearTimeout(widgetNoticeTimerRef.current);
+                                  }
+                                  widgetNoticeTimerRef.current = window.setTimeout(() => {
+                                    widgetNoticeTimerRef.current = null;
+                                    setWidgetNotice(null);
+                                  }, 2000);
+                                }
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${widgetAction === 'refresh' ? 'animate-spin' : ''}`}
+                              />
+                              <span>Refresh Widget</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               {/* 8. Install LockIn 27 App (PWA / Android APK chooser — hidden inside native APK) */}

@@ -1,11 +1,15 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowUpRight, CalendarRange, Music2, Settings, X } from 'lucide-react';
+import { ArrowUpRight, CalendarRange, Music2, Settings, Smartphone, X } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import { DashboardThisWeekCard } from './DashboardThisWeekCard';
 import { WorkedHoursChart } from './WorkedHoursChart';
 import { ConsistencyHeatmapCard } from './ConsistencyHeatmapCard';
 import { TodoListCard } from './TodoListCard';
 import { SUBJECT_LIST, getUnitsBySubject } from '../data/syllabus';
+import {
+  ANDROID_APK_DOWNLOAD_URL,
+  isAndroidWebEnvironment,
+} from '../lib/androidAppBanner';
 import {
   getColomboCurrentYearMonth,
   type YearMonth,
@@ -40,6 +44,10 @@ import {
 
 interface HomeDashboardProps {
   userId: string | null;
+  isDemoMode?: boolean;
+  demoBlocks?: readonly WeeklyPlanBlock[];
+  onDemoSaveBlock?: (block: WeeklyPlanBlock, isNew: boolean) => void;
+  onDemoDeleteBlock?: (blockId: string) => void;
   displayName: string | null;
   topicMedium: TopicMedium;
   homeCards: HomeCardsConfig;
@@ -63,6 +71,10 @@ interface HomeDashboardProps {
 
 export function HomeDashboard({
   userId,
+  isDemoMode = false,
+  demoBlocks,
+  onDemoSaveBlock,
+  onDemoDeleteBlock,
   displayName,
   topicMedium,
   homeCards,
@@ -84,17 +96,24 @@ export function HomeDashboard({
   onOpenSettings,
 }: HomeDashboardProps) {
   const [spotifyBannerDismissed, setSpotifyBannerDismissed] = useState<boolean>(() =>
-    loadSpotifyBannerDismissed(),
+    isDemoMode ? true : loadSpotifyBannerDismissed(),
   );
+  // Session-only dismiss state (no localStorage — reappears on next page reload)
+  const [androidBannerDismissed, setAndroidBannerDismissed] = useState<boolean>(false);
+  const [androidBannerEligible] = useState<boolean>(() => isAndroidWebEnvironment());
   const [analyticsMonth, setAnalyticsMonth] = useState<YearMonth>(() =>
     getColomboCurrentYearMonth(),
   );
   const daysLeft = getDaysUntilExam(PERMANENT_EXAM_DATE);
   const colomboStamp = getColomboDisplayStamp();
-  const showSpotifyBanner = shouldShowSpotifyConnectBanner(spotifyTier, spotifyBannerDismissed);
+  const showSpotifyBanner =
+    !isDemoMode && shouldShowSpotifyConnectBanner(spotifyTier, spotifyBannerDismissed);
+  const showAndroidApkBanner = androidBannerEligible && !androidBannerDismissed;
 
   const handleDismissSpotifyBanner = () => {
-    saveSpotifyBannerDismissed();
+    if (!isDemoMode) {
+      saveSpotifyBannerDismissed();
+    }
     setSpotifyBannerDismissed(true);
   };
 
@@ -113,6 +132,10 @@ export function HomeDashboard({
   const thisWeekCard = (
     <DashboardThisWeekCard
       userId={userId}
+      isDemoMode={isDemoMode}
+      demoBlocks={demoBlocks}
+      onDemoSaveBlock={onDemoSaveBlock}
+      onDemoDeleteBlock={onDemoDeleteBlock}
       topicMedium={topicMedium}
       paperPacks={paperPacks}
       onOpenWeekPlanner={onOpenWeekPlanner}
@@ -247,6 +270,50 @@ export function HomeDashboard({
               type="button"
               onClick={handleDismissSpotifyBanner}
               aria-label="Dismiss Spotify banner"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#71717A] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact dismissible Install native Android app banner (Android browser & PWA only; never inside Capacitor APK, desktop, or iOS) */}
+      {showAndroidApkBanner && (
+        <div
+          role="region"
+          aria-label="Install native Android app"
+          data-testid="home-android-apk-banner"
+          className={`mx-auto flex w-full max-w-3xl items-center justify-between gap-3 rounded-xl border border-white/15 bg-[#0A0A0E] px-4 py-2 ${
+            showSpotifyBanner ? 'mt-2.5' : 'mt-4'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Smartphone className="h-4 w-4 shrink-0 text-[#A1A1AA]" aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold leading-snug text-white">
+                Install native Android app
+              </p>
+              <p className="truncate text-[11px] leading-snug text-[#A1A1AA]">
+                Home-screen widget &amp; faster native feel
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <a
+              href={ANDROID_APK_DOWNLOAD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="home-android-apk-download-btn"
+              className="inline-flex h-7 items-center justify-center rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C] whitespace-nowrap transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+            >
+              Download APK
+            </a>
+            <button
+              type="button"
+              onClick={() => setAndroidBannerDismissed(true)}
+              aria-label="Dismiss native Android app banner"
+              data-testid="home-android-apk-dismiss-btn"
               className="flex h-7 w-7 items-center justify-center rounded-full text-[#71717A] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
             >
               <X className="h-3.5 w-3.5" />

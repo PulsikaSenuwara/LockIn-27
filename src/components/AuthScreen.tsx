@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { motion } from 'framer-motion';
 import { KeyRound, Loader2, Mail, ShieldCheck, User } from 'lucide-react';
 import { MonochromeTabs } from './MonochromeTabs';
@@ -14,11 +14,18 @@ type AuthScreenMode = 'signin' | 'signup' | 'forgot';
 
 interface AuthScreenProps {
   auth: UseSupabaseAuthResult;
+  initialMode?: 'signin' | 'signup';
   onAuthSuccess?: () => void;
+  onEnterDemo?: () => void;
 }
 
-export function AuthScreen({ auth, onAuthSuccess }: AuthScreenProps) {
-  const [mode, setMode] = useState<AuthScreenMode>('signin');
+export function AuthScreen({
+  auth,
+  initialMode = 'signin',
+  onAuthSuccess,
+  onEnterDemo,
+}: AuthScreenProps) {
+  const [mode, setMode] = useState<AuthScreenMode>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -26,6 +33,13 @@ export function AuthScreen({ auth, onAuthSuccess }: AuthScreenProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMode(initialMode);
+    setError(null);
+    setNotice(null);
+    setConfirmPassword('');
+  }, [initialMode]);
 
   const switchMode = (next: AuthScreenMode) => {
     setMode(next);
@@ -343,6 +357,22 @@ export function AuthScreen({ auth, onAuthSuccess }: AuthScreenProps) {
             </div>
           )}
         </form>
+
+        {mode !== 'forgot' && onEnterDemo && (
+          <div className="mt-4">
+            <button
+              type="button"
+              data-testid="auth-see-demo-btn"
+              onClick={onEnterDemo}
+              className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-white/20 bg-white/[0.03] px-4 text-sm font-medium text-[#E4E4E7] transition-colors duration-[180ms] hover:border-white/35 hover:bg-white/[0.07] hover:text-white"
+            >
+              See Demo
+            </button>
+            <p className="mt-2 text-center text-[11px] text-[#71717A]">
+              Explore with sample data — no account needed
+            </p>
+          </div>
+        )}
 
         <p className="mt-5 border-t border-white/[0.08] pt-4 text-center text-[11px] text-[#71717A]">
           Sign in or create an account to sync your progress across devices.

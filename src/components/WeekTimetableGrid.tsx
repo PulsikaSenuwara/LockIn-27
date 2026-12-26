@@ -2,15 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Play, Repeat } from 'lucide-react';
 import { getColomboDateKey } from '../lib/time';
 import {
-  COMPACT_TIMELINE_BANDS,
-  COMPACT_TIMELINE_END_MINUTES,
-  COMPACT_TIMELINE_START_MINUTES,
-  COMPACT_TIMELINE_TOTAL_MINUTES,
-  TIMELINE_END_MINUTES,
-  TIMELINE_HOUR_ROWS,
-  TIMELINE_START_HOUR,
-  TIMELINE_START_MINUTES,
-  TIMELINE_TOTAL_MINUTES,
+  computeDynamicTimetableRange,
   formatBlockTimeRange,
   formatDurationCompact,
   formatHourAxisLabel,
@@ -36,7 +28,7 @@ interface WeekTimetableGridProps {
   onEmptySlotClick?: (dayOfWeek: number, startTime: string) => void;
 }
 
-const COMPACT_BAND_PX = 28; // 8 two-hour bands => 224px total body height (zero vertical scroll)
+const COMPACT_BAND_PX = 76; // Roomy 2-hour bands (76px per 2h = 38px/hr) inside capped scrollable viewport
 const FULL_HOUR_PX = 60; // 17 hourly rows (6 AM – 11 PM) => 1020px total body height
 const COMPACT_AXIS_W = 52;
 const FULL_AXIS_W = 64;
@@ -71,10 +63,23 @@ export function WeekTimetableGrid({
     [weekStart, todayDateKey],
   );
 
-  const rangeStartMinutes = isCompact ? COMPACT_TIMELINE_START_MINUTES : TIMELINE_START_MINUTES;
-  const rangeEndMinutes = isCompact ? COMPACT_TIMELINE_END_MINUTES : TIMELINE_END_MINUTES;
-  const rangeTotalMinutes = isCompact ? COMPACT_TIMELINE_TOTAL_MINUTES : TIMELINE_TOTAL_MINUTES;
-  const rowHours = isCompact ? COMPACT_TIMELINE_BANDS : TIMELINE_HOUR_ROWS;
+  const hasTodayColumn = useMemo(() => dayColumns.some((col) => col.isToday), [dayColumns]);
+
+  const dynamicRange = useMemo(
+    () =>
+      computeDynamicTimetableRange({
+        mode,
+        blocks,
+        nowMinutes,
+        hasTodayColumn,
+      }),
+    [blocks, hasTodayColumn, mode, nowMinutes],
+  );
+
+  const rangeStartMinutes = dynamicRange.startMinutes;
+  const rangeEndMinutes = dynamicRange.endMinutes;
+  const rangeTotalMinutes = dynamicRange.totalMinutes;
+  const rowHours = dynamicRange.rowHours;
   const rowPx = isCompact ? COMPACT_BAND_PX : FULL_HOUR_PX;
   const axisWidthPx = isCompact ? COMPACT_AXIS_W : FULL_AXIS_W;
   const bodyHeightPx = rowHours.length * rowPx;
@@ -110,7 +115,7 @@ export function WeekTimetableGrid({
 
   // Auto-scroll on mount & week switch:
   // - Horizontally on mobile (<md) to today's column right beside the sticky left time axis.
-  // - Vertically in mode="full" ONLY toward live current time (or 07:00 AM if earlier).
+  // - Vertically in BOTH mode="compact" and mode="full" toward live current time (or 07:00 AM if outside window).
   useEffect(() => {
     const autoKey = `${mode}:${weekStart}`;
     if (didAutoScrollRef.current === autoKey) return;
@@ -121,20 +126,23 @@ export function WeekTimetableGrid({
 
     const rafId = window.requestAnimationFrame(() => {
       const isHorizontalScrollable = container.scrollWidth > container.clientWidth + 4;
-      if (isHorizontalScrollable && todayHeaderRef.current) {
-        const targetLeft = Math.max(0, todayHeaderRef.current.offsetLeft - axisWidthPx);
-        container.scrollTo({ left: targetLeft, behavior: 'auto' });
-      }
+      const targetLeft =
+        isHorizontalScrollable && todayHeaderRef.current
+          ? Math.max(0, todayHeaderRef.current.offsetLeft - axisWidthPx)
+          : container.scrollLeft;
 
-      if (!isCompact) {
-        const targetMinutes =
-          nowMinutes >= rangeStartMinutes && nowMinutes <= rangeEndMinutes
-            ? Math.max(TIMELINE_START_MINUTES, nowMinutes - 60)
-            : (TIMELINE_START_HOUR + 1) * 60; // 07:00 AM
-        const ratio = (targetMinutes - rangeStartMinutes) / rangeTotalMinutes;
-        const targetTop = Math.max(0, Math.round(ratio * bodyHeightPx) - 24);
-        container.scrollTo({ top: targetTop, behavior: 'smooth' });
-      }
+      const targetMinutes =
+        nowMinutes >= rangeStartMinutes && nowMinutes <= rangeEndMinutes
+          ? Math.max(rangeStartMinutes, nowMinutes - 60)
+          : Math.max(rangeStartMinutes, 7 * 60); // 07:00 AM
+      const ratio = (targetMinutes - rangeStartMinutes) / rangeTotalMinutes;
+      const targetTop = Math.max(0, Math.round(ratio * bodyHeightPx) - (isCompact ? 36 : 24));
+
+      container.scrollTo({
+        left: targetLeft,
+        top: targetTop,
+        behavior: isCompact ? 'auto' : 'smooth',
+      });
     });
 
     return () => window.cancelAnimationFrame(rafId);
@@ -154,37 +162,125 @@ export function WeekTimetableGrid({
     ? 'grid-cols-[52px_repeat(7,128px)] md:grid-cols-[52px_repeat(7,minmax(0,1fr))]'
     : 'grid-cols-[64px_repeat(7,128px)] md:grid-cols-[64px_repeat(7,minmax(0,1fr))]';
 
-  const renderCompactBlock = (item: PositionedTimelineBlock) => {
+  const renderCompactBlock = (item: PositionedTimelineBlock, renderedHeightPx: number) => {
     const { block } = item;
     const theme = getOption1BlockTheme(block.subject, block.blockType);
-    const isTallEnoughForMeta = item.heightPct >= 11;
+    const isCompletedNonClass = block.completed && !theme.isClassStyle;
+    const showPlayButton =
+      !block.completed &&
+      block.blockType !== 'class' &&
+      Boolean(onStartBlock) &&
+      block.durationMinutes >= 45 &&
+      renderedHeightPx >= 24;
+    const showTagRow = renderedHeightPx >= 54;
+    const isTwoRow = renderedHeightPx >= 36;
+    const timeRangeLabel = formatBlockTimeRange(block.startTime, block.durationMinutes);
+
+    const playIconBtn = showPlayButton ? (
+      <button
+        type="button"
+        aria-label="Start"
+        title="Start"
+        data-testid={`compact-start-block-${block.id}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onStartBlock?.(block, e.currentTarget);
+        }}
+        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-black shadow-sm transition-colors duration-150 hover:bg-[#E4E4E7] active:scale-95"
+      >
+        <Play className="h-3 w-3 translate-x-[0.5px] fill-current" aria-hidden="true" />
+      </button>
+    ) : null;
+
+    const completedCheckBadge = isCompletedNonClass ? (
+      <span
+        aria-label="Completed"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white text-[#0A0A0E]"
+      >
+        <Check className="h-2.5 w-2.5" strokeWidth={3} aria-hidden="true" />
+      </span>
+    ) : null;
 
     return (
-      <button
+      <div
         key={block.id}
-        type="button"
+        role="button"
+        tabIndex={0}
         data-testid={`compact-block-${block.id}`}
         onClick={(e) => onSelectBlock(block, e.currentTarget)}
-        title={`${block.title} · ${formatBlockTimeRange(block.startTime, block.durationMinutes)}`}
-        className={`group flex h-full w-full flex-col justify-center overflow-hidden rounded-[6px] px-1.5 py-0.5 text-left transition-opacity duration-150 hover:brightness-110 active:opacity-90 ${theme.surfaceClass} ${
-          block.completed && !theme.isClassStyle ? 'opacity-45' : ''
-        }`}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelectBlock(block, e.currentTarget);
+          }
+        }}
+        title={`${block.title} · ${timeRangeLabel}`}
+        className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-[9px] px-2 text-left transition-opacity duration-150 hover:brightness-110 active:opacity-90 ${
+          isTwoRow ? 'justify-between py-1.5' : 'justify-center py-0.5'
+        } ${theme.surfaceClass} ${isCompletedNonClass ? 'opacity-45' : ''}`}
       >
-        <div className="flex min-w-0 items-center gap-1">
-          <span
-            className={`truncate text-[10px] font-semibold leading-tight ${
-              block.completed && !theme.isClassStyle ? 'line-through' : ''
-            }`}
-          >
-            {block.title}
-          </span>
-        </div>
-        {isTallEnoughForMeta && (
-          <span className="truncate text-[9px] leading-tight opacity-75 tabular-nums">
-            {formatDurationCompact(block.durationMinutes)}
-          </span>
+        {showTagRow ? (
+          <>
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex min-w-0 items-center gap-1">
+                  <span className="inline-flex shrink-0 items-center rounded border border-current/25 bg-black/25 px-1 py-[0.5px] text-[8.5px] font-bold tracking-[0.07em] uppercase">
+                    {theme.tagLabel}
+                  </span>
+                  {block.isRecurring && (
+                    <Repeat className="h-2.5 w-2.5 shrink-0 opacity-70" aria-label="Repeats weekly" />
+                  )}
+                </div>
+                {completedCheckBadge}
+              </div>
+              <p
+                className={`mt-0.5 truncate text-[11px] font-semibold leading-tight ${
+                  isCompletedNonClass ? 'line-through' : ''
+                }`}
+              >
+                {block.title}
+              </p>
+            </div>
+            <div className="flex min-w-0 items-center justify-between gap-1.5">
+              <span className="truncate text-[9.5px] leading-tight opacity-80 tabular-nums">
+                {timeRangeLabel}
+              </span>
+              {playIconBtn}
+            </div>
+          </>
+        ) : isTwoRow ? (
+          <>
+            <div className="flex min-w-0 items-center justify-between gap-1">
+              <span
+                className={`min-w-0 flex-1 truncate text-[11px] font-semibold leading-tight ${
+                  isCompletedNonClass ? 'line-through' : ''
+                }`}
+              >
+                {block.title}
+              </span>
+              {completedCheckBadge}
+            </div>
+            <div className="flex min-w-0 items-center justify-between gap-1">
+              <span className="truncate text-[9.5px] leading-tight opacity-80 tabular-nums">
+                {formatDurationCompact(block.durationMinutes)}
+              </span>
+              {playIconBtn}
+            </div>
+          </>
+        ) : (
+          <div className="flex min-w-0 items-center justify-between gap-1">
+            <span
+              className={`min-w-0 flex-1 truncate text-[10.5px] font-semibold leading-tight ${
+                isCompletedNonClass ? 'line-through' : ''
+              }`}
+            >
+              {block.title}
+            </span>
+            {completedCheckBadge ?? playIconBtn}
+          </div>
         )}
-      </button>
+      </div>
     );
   };
 
@@ -192,10 +288,26 @@ export function WeekTimetableGrid({
     const theme = getOption1BlockTheme(block.subject, block.blockType);
     const showCheckbox = block.blockType !== 'class' && Boolean(onToggleComplete);
     const showStart =
-      (block.blockType === 'study' || block.blockType === 'paper') && Boolean(onStartBlock);
+      !block.completed && block.blockType !== 'class' && Boolean(onStartBlock);
     const isShort = surface === 'timeline' && block.durationMinutes <= 45;
     const timeRangeLabel = formatBlockTimeRange(block.startTime, block.durationMinutes);
     const dayCol = dayColumns[block.dayOfWeek];
+
+    const playIconBtn = showStart ? (
+      <button
+        type="button"
+        aria-label="Start"
+        title="Start"
+        data-testid={`wp-start-block-${block.id}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onStartBlock?.(block, e.currentTarget);
+        }}
+        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-black shadow-sm transition-colors duration-150 hover:bg-[#E4E4E7] active:scale-95"
+      >
+        <Play className="h-3 w-3 translate-x-[0.5px] fill-current" aria-hidden="true" />
+      </button>
+    ) : null;
 
     return (
       <div
@@ -205,6 +317,7 @@ export function WeekTimetableGrid({
         tabIndex={0}
         onClick={(e) => onSelectBlock(block, e.currentTarget)}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             onSelectBlock(block, e.currentTarget);
@@ -242,44 +355,33 @@ export function WeekTimetableGrid({
             </p>
           </div>
 
-          {showCheckbox && (
-            <button
-              type="button"
-              aria-label={block.completed ? `Mark ${block.title} incomplete` : `Mark ${block.title} complete`}
-              aria-pressed={block.completed}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleComplete?.(block);
-              }}
-              className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                block.completed
-                  ? 'border-white bg-white text-[#0A0A0E]'
-                  : 'border-current/45 bg-black/25 text-transparent hover:border-white'
-              }`}
-            >
-              <Check className="h-3 w-3" strokeWidth={2.75} />
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-1">
+            {isShort && playIconBtn}
+            {showCheckbox && (
+              <button
+                type="button"
+                aria-label={block.completed ? `Mark ${block.title} incomplete` : `Mark ${block.title} complete`}
+                aria-pressed={block.completed}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleComplete?.(block);
+                }}
+                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                  block.completed
+                    ? 'border-white bg-white text-[#0A0A0E]'
+                    : 'border-current/45 bg-black/25 text-transparent hover:border-white'
+                }`}
+              >
+                <Check className="h-3 w-3" strokeWidth={2.75} />
+              </button>
+            )}
+          </div>
         </div>
 
         {!isShort && (
           <div className="mt-1.5 flex items-center justify-between gap-1.5">
             <span className="truncate text-[10px] opacity-80 tabular-nums">{timeRangeLabel}</span>
-
-            {showStart && (
-              <button
-                type="button"
-                data-testid={`wp-start-block-${block.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onStartBlock?.(block, e.currentTarget);
-                }}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-white/95 px-2 text-[10px] font-semibold text-[#0A0A0E] transition-colors hover:bg-white"
-              >
-                <Play className="h-2.5 w-2.5 fill-current" />
-                <span>Start</span>
-              </button>
-            )}
+            {playIconBtn}
           </div>
         )}
       </div>
@@ -323,13 +425,13 @@ export function WeekTimetableGrid({
           - Desktop (md+): all 7 columns Mon–Sun side by side with equal flexible widths
           - Mobile (<md): horizontal swipe (min-w-[128px] per day), sticky left time axis,
             sticky top header, sticky top-left corner, scroll-snap-x proximity, overscroll-x contain
-          - Compact mode: overflow-y: visible (ZERO internal vertical scroll, no max-height clip) */}
+          - Compact mode: clean capped viewport height (h-[320px] md:h-[360px]) with smooth vertical scroll */}
       <div
         ref={scrollContainerRef}
-        className={`relative w-full overflow-x-auto [scroll-snap-type:x_proximity] [overscroll-behavior-x:contain] ${
+        className={`relative w-full overflow-auto [scroll-snap-type:x_proximity] [overscroll-behavior-x:contain] ${
           isCompact
-            ? 'overflow-y-visible'
-            : 'max-h-[70dvh] min-h-[460px] flex-1 overflow-y-auto'
+            ? 'h-[320px] md:h-[360px]'
+            : 'max-h-[70dvh] min-h-[460px] flex-1'
         }`}
       >
         <div className={`grid w-full ${gridColsClass}`}>
@@ -440,20 +542,38 @@ export function WeekTimetableGrid({
                 })}
 
                 {/* Positioned Timed Blocks (proportional top/height + side-by-side overlap split) */}
-                {positioned.map((item) => (
-                  <div
-                    key={item.block.id}
-                    className={`absolute z-10 ${isCompact ? 'p-[1px]' : 'p-[2px]'}`}
-                    style={{
-                      top: `${item.topPct}%`,
-                      height: `${Math.max(item.heightPct, isCompact ? 6.2 : 2.8)}%`,
-                      left: `${item.leftPct}%`,
-                      width: `${item.widthPct}%`,
-                    }}
-                  >
-                    {isCompact ? renderCompactBlock(item) : renderFullBlock(item.block, 'timeline')}
-                  </div>
-                ))}
+                {positioned.map((item) => {
+                  const compactMinPx =
+                    !item.block.completed &&
+                    item.block.blockType !== 'class' &&
+                    item.block.durationMinutes >= 45
+                      ? 28
+                      : 22;
+                  const minHeightPct =
+                    ((isCompact ? compactMinPx : 26) / Math.max(1, bodyHeightPx)) * 100;
+                  const effectiveHeightPct = Math.min(100, Math.max(item.heightPct, minHeightPct));
+                  const effectiveTopPct = Math.min(
+                    item.topPct,
+                    Math.max(0, 100 - effectiveHeightPct),
+                  );
+                  const renderedHeightPx = (effectiveHeightPct / 100) * bodyHeightPx;
+                  return (
+                    <div
+                      key={item.block.id}
+                      className={`absolute z-10 ${isCompact ? 'p-[1.5px]' : 'p-[2px]'}`}
+                      style={{
+                        top: `${effectiveTopPct}%`,
+                        height: `${effectiveHeightPct}%`,
+                        left: `${item.leftPct}%`,
+                        width: `${item.widthPct}%`,
+                      }}
+                    >
+                      {isCompact
+                        ? renderCompactBlock(item, renderedHeightPx)
+                        : renderFullBlock(item.block, 'timeline')}
+                    </div>
+                  );
+                })}
 
                 {/* Live White "Now" Indicator Line across Today's Column */}
                 {col.isToday && nowLineVisible && (

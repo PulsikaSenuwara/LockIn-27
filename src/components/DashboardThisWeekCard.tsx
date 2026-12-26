@@ -14,6 +14,10 @@ import type { PaperPack, TopicMedium, WeeklyPlanBlock } from '../types/lockin';
 
 interface DashboardThisWeekCardProps {
   userId: string | null;
+  isDemoMode?: boolean;
+  demoBlocks?: readonly WeeklyPlanBlock[];
+  onDemoSaveBlock?: (block: WeeklyPlanBlock, isNew: boolean) => void;
+  onDemoDeleteBlock?: (blockId: string) => void;
   topicMedium: TopicMedium;
   paperPacks: readonly PaperPack[];
   onOpenWeekPlanner: (sourceEl: Element | null) => void;
@@ -22,17 +26,25 @@ interface DashboardThisWeekCardProps {
 
 export function DashboardThisWeekCard({
   userId,
+  isDemoMode = false,
+  demoBlocks,
+  onDemoSaveBlock,
+  onDemoDeleteBlock,
   topicMedium,
   paperPacks,
   onOpenWeekPlanner,
   onStartBlock,
 }: DashboardThisWeekCardProps) {
   const weekStart = getColomboWeekStart(getColomboDateKey());
-  const [blocks, setBlocks] = useState<WeeklyPlanBlock[]>([]);
-  const [loading, setLoading] = useState<boolean>(Boolean(userId));
+  const [remoteBlocks, setRemoteBlocks] = useState<WeeklyPlanBlock[]>([]);
+  const [loading, setLoading] = useState<boolean>(!isDemoMode && Boolean(userId));
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [modalInit, setModalInit] = useState<BlockModalDraftInit | null>(null);
   const [toastError, setToastError] = useState<string | null>(null);
+
+  const blocks = isDemoMode
+    ? (demoBlocks ?? []).filter((b) => b.weekStart === weekStart)
+    : remoteBlocks;
 
   const bio = getSubjectColorClasses('bio');
   const chem = getSubjectColorClasses('chem');
@@ -45,10 +57,10 @@ export function DashboardThisWeekCard({
     }, 4000);
   }, []);
 
-  // Fetch ONLY the active current week's blocks from public.weekly_plans
+  // Fetch ONLY the active current week's blocks from public.weekly_plans (skipped completely in Demo Mode)
   useEffect(() => {
-    if (!userId) {
-      setBlocks([]);
+    if (isDemoMode || !userId) {
+      setRemoteBlocks([]);
       setLoading(false);
       return;
     }
@@ -57,14 +69,14 @@ export function DashboardThisWeekCard({
     void fetchWeeklyPlansForWeek(userId, weekStart).then((res) => {
       if (cancelled) return;
       if (res.ok) {
-        setBlocks(res.blocks);
+        setRemoteBlocks(res.blocks);
       }
       setLoading(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [userId, weekStart]);
+  }, [isDemoMode, userId, weekStart]);
 
   const nextSortOrderForDay = useCallback(
     (dayOfWeek: number) => {
@@ -82,36 +94,44 @@ export function DashboardThisWeekCard({
 
   const handleSaveBlock = useCallback(
     (block: WeeklyPlanBlock, isNew: boolean) => {
-      if (!userId) return;
-      const snapshot = blocks;
       setModalOpen(false);
-      setBlocks((prev) =>
+      if (isDemoMode) {
+        onDemoSaveBlock?.(block, isNew);
+        return;
+      }
+      if (!userId) return;
+      const snapshot = remoteBlocks;
+      setRemoteBlocks((prev) =>
         isNew ? [...prev, block] : prev.map((b) => (b.id === block.id ? block : b)),
       );
       void upsertWeeklyPlanBlock(userId, block).then((res) => {
         if (!res.ok) {
-          setBlocks(snapshot);
+          setRemoteBlocks(snapshot);
           showError(res.error || 'Could not save block.');
         }
       });
     },
-    [blocks, showError, userId],
+    [isDemoMode, onDemoSaveBlock, remoteBlocks, showError, userId],
   );
 
   const handleDeleteBlock = useCallback(
     (blockId: string) => {
-      if (!userId) return;
-      const snapshot = blocks;
       setModalOpen(false);
-      setBlocks((prev) => prev.filter((b) => b.id !== blockId));
+      if (isDemoMode) {
+        onDemoDeleteBlock?.(blockId);
+        return;
+      }
+      if (!userId) return;
+      const snapshot = remoteBlocks;
+      setRemoteBlocks((prev) => prev.filter((b) => b.id !== blockId));
       void deleteWeeklyPlanBlock(userId, blockId).then((res) => {
         if (!res.ok) {
-          setBlocks(snapshot);
+          setRemoteBlocks(snapshot);
           showError(res.error || 'Could not delete block.');
         }
       });
     },
-    [blocks, showError, userId],
+    [isDemoMode, onDemoDeleteBlock, remoteBlocks, showError, userId],
   );
 
   return (
@@ -134,9 +154,9 @@ export function DashboardThisWeekCard({
         </button>
       </div>
 
-      {/* Compact 7-Column Timetable Grid (Zero internal vertical scrolling) */}
+      {/* Compact 7-Column Timetable Grid (Capped scrollable viewport) */}
       {loading ? (
-        <div className="flex h-[248px] items-center justify-center">
+        <div className="flex h-[320px] items-center justify-center md:h-[360px]">
           <div className="flex items-center gap-2 text-xs text-[#71717A]">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             <span>Loading timetable…</span>

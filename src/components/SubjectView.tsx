@@ -59,6 +59,7 @@ interface SubjectViewProps {
   paperPacksLoading: boolean;
   paperAttempts: readonly PaperAttempt[];
   isAdmin: boolean;
+  isDemoMode?: boolean;
   userId: string | null;
   supabaseConfigured: boolean;
   isAuthenticated: boolean;
@@ -105,6 +106,7 @@ export function SubjectView({
   paperPacksLoading,
   paperAttempts,
   isAdmin,
+  isDemoMode = false,
   userId,
   supabaseConfigured,
   isAuthenticated,
@@ -532,6 +534,7 @@ export function SubjectView({
               loading={paperPacksLoading}
               attempts={paperAttempts}
               isAdmin={isAdmin}
+              isDemoMode={isDemoMode}
               userId={userId}
               supabaseConfigured={supabaseConfigured}
               isAuthenticated={isAuthenticated}

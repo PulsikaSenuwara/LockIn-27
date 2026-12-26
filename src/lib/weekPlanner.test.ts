@@ -6,12 +6,15 @@ import {
   COMPACT_TIMELINE_START_MINUTES,
   DEFAULT_WEEKLY_PLAN_TARGETS,
   buildCopiedWeekBlocks,
+  computeDynamicTimetableRange,
   computeRolloverUpdates,
   computeWeeklyPlannerSummary,
+  formatHourAxisLabel,
   formatWeekRangeLabel,
   getColomboWeekStart,
   getDayOfWeekIndex,
   getOption1BlockTheme,
+  getPlannerSubjectLabel,
   layoutTimedBlocksForDay,
   normalizeStartTime,
   shiftWeekStart,
@@ -133,8 +136,10 @@ test('getOption1BlockTheme distinguishes self-study pastel left-bar vs muted das
   assert.equal(getOption1BlockTheme('phys', 'class').surfaceClass, 'wp-block-phys-class');
 
   assert.equal(getOption1BlockTheme('general', 'task').surfaceClass, 'wp-block-general-self');
+  assert.equal(getOption1BlockTheme('general', 'task').tagLabel, 'GENERAL');
   assert.equal(getOption1BlockTheme('general', 'class').surfaceClass, 'wp-block-general-class');
-  assert.equal(getOption1BlockTheme('general', 'class').tagLabel, 'SCHOOL');
+  assert.equal(getOption1BlockTheme('general', 'class').tagLabel, 'GENERAL');
+  assert.equal(getPlannerSubjectLabel('general'), 'General');
 });
 
 test('layoutTimedBlocksForDay splits overlapping timed blocks cleanly side-by-side and sortDayBlocks keeps unscheduled last', () => {
@@ -290,4 +295,112 @@ test('compact Dashboard timetable defines 8 two-hour bands (6 AM – 10 PM) and 
   assert.equal(ePos.topPct, 87.5);
   assert.equal(ePos.heightPct, 12.5);
 });
+
+test('computeDynamicTimetableRange preserves default baselines and auto-expands for early/late blocks without clipping', () => {
+  // 1. Default baselines with no blocks (midday nowMinutes = 14:00)
+  const fullDefault = computeDynamicTimetableRange({
+    mode: 'full',
+    blocks: [],
+    nowMinutes: 14 * 60,
+    hasTodayColumn: true,
+  });
+  assert.equal(fullDefault.startHour, 6);
+  assert.equal(fullDefault.endHour, 23);
+  assert.equal(fullDefault.rowHours.length, 17);
+  assert.equal(fullDefault.rowHours[0], 6);
+  assert.equal(fullDefault.rowHours[fullDefault.rowHours.length - 1], 22);
+
+  const compactDefault = computeDynamicTimetableRange({
+    mode: 'compact',
+    blocks: [],
+    nowMinutes: 23 * 60 + 30, // Compact MUST NOT expand for live now line
+    hasTodayColumn: true,
+  });
+  assert.equal(compactDefault.startHour, 6);
+  assert.equal(compactDefault.endHour, 22);
+  assert.deepEqual(compactDefault.rowHours, [6, 8, 10, 12, 14, 16, 18, 20]);
+
+  // 2. Early block (04:30) and late block ending at 24:00 (23:00 + 60m) + unscheduled block ignored
+  const earlyLateBlocks: WeeklyPlanBlock[] = [
+    makeBlock({ id: 'early', startTime: '04:30', durationMinutes: 60 }),
+    makeBlock({ id: 'late', startTime: '23:00', durationMinutes: 60 }),
+    makeBlock({ id: 'unsched', startTime: null, durationMinutes: 60 }),
+  ];
+
+  const fullExpanded = computeDynamicTimetableRange({
+    mode: 'full',
+    blocks: earlyLateBlocks,
+    nowMinutes: 14 * 60,
+    hasTodayColumn: true,
+  });
+  assert.equal(fullExpanded.startHour, 4);
+  assert.equal(fullExpanded.endHour, 24);
+  assert.equal(fullExpanded.rowHours[0], 4);
+  assert.equal(fullExpanded.rowHours[fullExpanded.rowHours.length - 1], 23);
+
+  // Verify neither early nor late block is clipped by layoutTimedBlocksForDay
+  const fullLayout = layoutTimedBlocksForDay(
+    earlyLateBlocks,
+    fullExpanded.startMinutes,
+    fullExpanded.endMinutes,
+  );
+  assert.equal(fullLayout.length, 2);
+
+  // 3. Compact mode rounds odd early/late hours outward to clean even 2-hour bands
+  const oddBlocks: WeeklyPlanBlock[] = [
+    makeBlock({ id: 'odd-early', startTime: '05:15', durationMinutes: 45 }), // floor 5 -> 4
+    makeBlock({ id: 'odd-late', startTime: '22:15', durationMinutes: 30 }), // ceil 22.75 = 23 -> 24
+  ];
+  const compactExpanded = computeDynamicTimetableRange({
+    mode: 'compact',
+    blocks: oddBlocks,
+  });
+  assert.equal(compactExpanded.startHour, 4);
+  assert.equal(compactExpanded.endHour, 24);
+  assert.deepEqual(compactExpanded.rowHours, [4, 6, 8, 10, 12, 14, 16, 18, 20, 22]);
+  assert.equal(
+    layoutTimedBlocksForDay(oddBlocks, compactExpanded.startMinutes, compactExpanded.endMinutes)
+      .length,
+    2,
+  );
+
+  // 4. Midnight block (00:15) clamps cleanly at 0 and formats as 12:00 AM
+  const midnightRange = computeDynamicTimetableRange({
+    mode: 'compact',
+    blocks: [makeBlock({ id: 'mid', startTime: '00:15', durationMinutes: 45 })],
+  });
+  assert.equal(midnightRange.startHour, 0);
+  assert.equal(midnightRange.rowHours[0], 0);
+  assert.equal(formatHourAxisLabel(0), '12:00 AM');
+
+  // 5. Full mode expands for live Asia/Colombo "now" line ONLY when today is visible and now would clip
+  const fullEarlyNow = computeDynamicTimetableRange({
+    mode: 'full',
+    blocks: [],
+    nowMinutes: 3 * 60 + 20, // 03:20 AM
+    hasTodayColumn: true,
+  });
+  assert.equal(fullEarlyNow.startHour, 3);
+  assert.equal(fullEarlyNow.endHour, 23);
+
+  const fullLateNow = computeDynamicTimetableRange({
+    mode: 'full',
+    blocks: [],
+    nowMinutes: 23 * 60 + 15, // 11:15 PM
+    hasTodayColumn: true,
+  });
+  assert.equal(fullLateNow.startHour, 6);
+  assert.equal(fullLateNow.endHour, 24);
+
+  // Non-current week (no today column) does NOT expand for nowMinutes
+  const fullOtherWeek = computeDynamicTimetableRange({
+    mode: 'full',
+    blocks: [],
+    nowMinutes: 23 * 60 + 15,
+    hasTodayColumn: false,
+  });
+  assert.equal(fullOtherWeek.startHour, 6);
+  assert.equal(fullOtherWeek.endHour, 23);
+});
+
 

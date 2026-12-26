@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { SlideToConfirm } from './SlideToConfirm';
+import { ZoomablePaperImage } from './ZoomablePaperImage';
 import { SUBJECT_MAP } from '../data/syllabus';
 import { TRANSITION_PANEL } from '../lib/motion';
 import {
@@ -944,57 +945,67 @@ export function PastPaperMcqMode({
               </div>
             ) : (
               <>
-                {/* Question Image Frame */}
-                <div
-                  data-testid="mcq-question-frame"
-                  className={`relative w-full overflow-hidden rounded-[22px] border p-3 sm:p-5 ${
-                    invertImages
-                      ? 'border-white/12 bg-[#0B0B0E]'
-                      : 'border-white/16 bg-[#F8F8FA]'
-                  }`}
-                >
-                  {questionImgLoading && !questionImgError && (
-                    <div className="flex min-h-[240px] flex-col items-center justify-center gap-2 text-xs text-[#71717A]">
-                      <div className="h-5 w-5 animate-spin rounded-full border-2 border-white/15 border-t-white/80" />
-                      <span>Loading Q{String(currentQuestionNumber).padStart(2, '0')}...</span>
-                    </div>
-                  )}
+                {/* Question Image Frame + Mobile-only Pinch Hint */}
+                <div className="w-full">
+                  <div
+                    data-testid="mcq-question-frame"
+                    className={`relative w-full overflow-hidden rounded-[22px] border p-3 sm:p-5 ${
+                      invertImages
+                        ? 'border-white/12 bg-[#0B0B0E]'
+                        : 'border-white/16 bg-[#F8F8FA]'
+                    }`}
+                  >
+                    {questionImgLoading && !questionImgError && (
+                      <div className="flex min-h-[240px] flex-col items-center justify-center gap-2 text-xs text-[#71717A]">
+                        <div className="h-5 w-5 animate-spin rounded-full border-2 border-white/15 border-t-white/80" />
+                        <span>Loading Q{String(currentQuestionNumber).padStart(2, '0')}...</span>
+                      </div>
+                    )}
 
-                  {questionImgError && (
-                    <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-4 text-center">
-                      <p className="text-sm font-medium text-white">
-                        Unable to load question image
-                      </p>
-                      <p className="text-xs text-[#A1A1AA]">{questionImgError}</p>
-                      {currentQuestionPath && (
-                        <button
-                          type="button"
-                          onClick={() => void retrySignPath(currentQuestionPath, false)}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C]"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          <span>Retry</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    {questionImgError && (
+                      <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-4 text-center">
+                        <p className="text-sm font-medium text-white">
+                          Unable to load question image
+                        </p>
+                        <p className="text-xs text-[#A1A1AA]">{questionImgError}</p>
+                        {currentQuestionPath && (
+                          <button
+                            type="button"
+                            onClick={() => void retrySignPath(currentQuestionPath, false)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-[#0A0A0C]"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            <span>Retry</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
-                  {currentQuestionUrl && !questionImgError && (
-                    <img
-                      key={currentQuestionUrl}
-                      src={currentQuestionUrl}
-                      alt={`${meta.name} ${pack.year} Question ${currentQuestionNumber}`}
-                      decoding="async"
-                      onLoad={() => setQuestionImgLoading(false)}
-                      onError={() => {
-                        setQuestionImgLoading(false);
-                        setQuestionImgError('Signed image failed to load. Please retry.');
-                      }}
-                      style={imageFilterStyle}
-                      className={`mx-auto block h-auto max-w-full select-none rounded-lg ${
-                        questionImgLoading ? 'hidden' : 'block'
-                      }`}
-                    />
+                    {currentQuestionUrl && !questionImgError && (
+                      <ZoomablePaperImage
+                        src={currentQuestionUrl}
+                        alt={`${meta.name} ${pack.year} Question ${currentQuestionNumber}`}
+                        resetKey={`${pack.id}-q-${currentQuestionNumber}`}
+                        imageStyle={imageFilterStyle}
+                        imageClassName="max-w-full"
+                        hidden={questionImgLoading}
+                        onLoad={() => setQuestionImgLoading(false)}
+                        onError={() => {
+                          setQuestionImgLoading(false);
+                          setQuestionImgError('Signed image failed to load. Please retry.');
+                        }}
+                        testId="mcq-question-zoom-viewport"
+                      />
+                    )}
+                  </div>
+
+                  {currentQuestionUrl && !questionImgLoading && !questionImgError && (
+                    <p
+                      data-testid="mcq-question-zoom-hint"
+                      className="md:hidden text-[11px] text-zinc-500 text-center mt-1.5"
+                    >
+                      Pinch or double-tap to zoom
+                    </p>
                   )}
                 </div>
 
@@ -1152,24 +1163,34 @@ export function PastPaperMcqMode({
                             )}
 
                             {currentWiwaranaUrl && !wiwaranaImgError && (
-                              <img
-                                key={currentWiwaranaUrl}
+                              <ZoomablePaperImage
                                 src={currentWiwaranaUrl}
                                 alt={`Physics ${pack.year} Question ${currentQuestionNumber} Wiwarana`}
-                                decoding="async"
+                                resetKey={`${pack.id}-w-${currentQuestionNumber}`}
+                                imageStyle={imageFilterStyle}
+                                imageClassName="w-full"
+                                hidden={wiwaranaImgLoading}
                                 onLoad={() => setWiwaranaImgLoading(false)}
                                 onError={() => {
                                   setWiwaranaImgLoading(false);
                                   setWiwaranaImgError('Unable to load Wiwarana image.');
                                 }}
-                                style={imageFilterStyle}
-                                className={`mx-auto block h-auto w-full select-none rounded-lg ${
-                                  wiwaranaImgLoading ? 'hidden' : 'block'
-                                }`}
+                                testId="mcq-wiwarana-zoom-viewport"
                               />
                             )}
                           </div>
                         )}
+                        {currentWiwaranaPath &&
+                          currentWiwaranaUrl &&
+                          !wiwaranaImgLoading &&
+                          !wiwaranaImgError && (
+                            <p
+                              data-testid="mcq-wiwarana-zoom-hint"
+                              className="md:hidden text-[11px] text-zinc-500 text-center mt-1.5"
+                            >
+                              Pinch or double-tap to zoom
+                            </p>
+                          )}
                       </div>
                     </motion.section>
                   )}

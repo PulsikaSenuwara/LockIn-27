@@ -41,9 +41,9 @@ export const DEFAULT_WEEKLY_PLAN_TARGETS: WeeklyPlanTargets = {
   physHours: 10,
 };
 
-/** Timeline visible window: 06:00 AM (360m) to 12:00 AM (1440m), hourly rows 06:00 AM .. 11:00 PM */
+/** Timeline default baseline window: 06:00 AM (hour 6) to 11:00 PM (hour 23) */
 export const TIMELINE_START_HOUR = 6;
-export const TIMELINE_END_HOUR = 24;
+export const TIMELINE_END_HOUR = 23;
 export const TIMELINE_START_MINUTES = TIMELINE_START_HOUR * 60;
 export const TIMELINE_END_MINUTES = TIMELINE_END_HOUR * 60;
 export const TIMELINE_TOTAL_MINUTES = TIMELINE_END_MINUTES - TIMELINE_START_MINUTES;
@@ -52,7 +52,7 @@ export const TIMELINE_HOUR_ROWS: readonly number[] = Array.from(
   (_, idx) => TIMELINE_START_HOUR + idx,
 );
 
-/** Compact Dashboard timetable: 8 two-hour bands from 06:00 AM to 10:00 PM (960 min) */
+/** Compact Dashboard timetable baseline: 8 two-hour bands from 06:00 AM to 10:00 PM (960 min) */
 export const COMPACT_TIMELINE_START_HOUR = 6;
 export const COMPACT_TIMELINE_END_HOUR = 22;
 export const COMPACT_TIMELINE_START_MINUTES = COMPACT_TIMELINE_START_HOUR * 60;
@@ -60,6 +60,87 @@ export const COMPACT_TIMELINE_END_MINUTES = COMPACT_TIMELINE_END_HOUR * 60;
 export const COMPACT_TIMELINE_TOTAL_MINUTES =
   COMPACT_TIMELINE_END_MINUTES - COMPACT_TIMELINE_START_MINUTES;
 export const COMPACT_TIMELINE_BANDS: readonly number[] = [6, 8, 10, 12, 14, 16, 18, 20] as const;
+
+export interface DynamicTimetableRange {
+  startHour: number;
+  endHour: number;
+  startMinutes: number;
+  endMinutes: number;
+  totalMinutes: number;
+  rowHours: number[];
+}
+
+/**
+ * Dynamically computes the visible hour range for a week's timetable:
+ * - Default baseline: full = 06:00..23:00 (1h rows), compact = 06:00..22:00 (2h bands).
+ * - Expands down to >= 0 and up to <= 24 so NO scheduled block (00:00..24:00) is ever clipped.
+ * - In full mode ONLY, expands to include the current Asia/Colombo local hour if a live "now"
+ *   line is rendered on the visible week and would otherwise be clipped off-screen.
+ * - In compact mode, bases expansion strictly on scheduled blocks and rounds startHour down to
+ *   an even hour and endHour up to an even hour for clean 2-hour bands.
+ */
+export function computeDynamicTimetableRange(params: {
+  mode: 'full' | 'compact';
+  blocks: readonly WeeklyPlanBlock[];
+  nowMinutes?: number;
+  hasTodayColumn?: boolean;
+}): DynamicTimetableRange {
+  const { mode, blocks, nowMinutes, hasTodayColumn = false } = params;
+  const isCompact = mode === 'compact';
+
+  let startHour = isCompact ? COMPACT_TIMELINE_START_HOUR : TIMELINE_START_HOUR;
+  let endHour = isCompact ? COMPACT_TIMELINE_END_HOUR : TIMELINE_END_HOUR;
+
+  for (const block of blocks) {
+    if (block.dayOfWeek < 0 || block.dayOfWeek > 6) continue;
+    const startMins = parseStartTimeToMinutes(block.startTime);
+    if (startMins === null) continue;
+    const endMins = startMins + Math.max(15, block.durationMinutes);
+    const blockStartHour = Math.floor(startMins / 60);
+    const blockEndHour = Math.ceil(endMins / 60);
+    startHour = Math.min(startHour, blockStartHour);
+    endHour = Math.max(endHour, blockEndHour);
+  }
+
+  // Expand for live Asia/Colombo "now" line in full mode ONLY when today is visible and "now" would clip
+  if (!isCompact && hasTodayColumn && typeof nowMinutes === 'number' && Number.isFinite(nowMinutes)) {
+    const clampedNow = Math.max(0, Math.min(1439, Math.floor(nowMinutes)));
+    if (clampedNow < startHour * 60) {
+      startHour = Math.floor(clampedNow / 60);
+    }
+    if (clampedNow >= endHour * 60) {
+      endHour = Math.floor(clampedNow / 60) + 1;
+    }
+  }
+
+  startHour = Math.max(0, Math.min(23, startHour));
+  endHour = Math.max(startHour + 1, Math.min(24, endHour));
+
+  if (isCompact) {
+    startHour = Math.max(0, Math.floor(startHour / 2) * 2);
+    endHour = Math.min(24, Math.ceil(endHour / 2) * 2);
+    if (endHour <= startHour) {
+      endHour = Math.min(24, startHour + 2);
+    }
+  }
+
+  const step = isCompact ? 2 : 1;
+  const rowHours: number[] = [];
+  for (let h = startHour; h < endHour; h += step) {
+    rowHours.push(h);
+  }
+
+  const startMinutes = startHour * 60;
+  const endMinutes = endHour * 60;
+  return {
+    startHour,
+    endHour,
+    startMinutes,
+    endMinutes,
+    totalMinutes: Math.max(60, endMinutes - startMinutes),
+    rowHours,
+  };
+}
 
 export const DURATION_PRESET_CHIPS: readonly { minutes: number; label: string }[] = [
   { minutes: 30, label: '30m' },
@@ -126,8 +207,9 @@ export function formatMinutesTo12Hour(totalMinutes: number): string {
 }
 
 export function formatHourAxisLabel(hour24: number): string {
-  const suffix = hour24 >= 12 ? 'PM' : 'AM';
-  const h12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  const normalized = ((Math.floor(hour24) % 24) + 24) % 24;
+  const suffix = normalized >= 12 ? 'PM' : 'AM';
+  const h12 = normalized % 12 === 0 ? 12 : normalized % 12;
   return `${String(h12).padStart(2, '0')}:00 ${suffix}`;
 }
 
@@ -245,7 +327,7 @@ export function getPlannerSubjectLabel(subject: WeeklyPlanSubject): string {
     case 'phys':
       return 'Physics';
     case 'general':
-      return 'School / General';
+      return 'General';
   }
 }
 
@@ -270,7 +352,7 @@ export function getOption1BlockTheme(
 
   let tagLabel: string;
   if (isClass) {
-    tagLabel = subject === 'general' ? 'SCHOOL' : 'CLASS';
+    tagLabel = subject === 'general' ? 'GENERAL' : 'CLASS';
   } else if (blockType === 'paper') {
     tagLabel = 'PAPER';
   } else if (subject === 'bio') {
@@ -280,7 +362,7 @@ export function getOption1BlockTheme(
   } else if (subject === 'phys') {
     tagLabel = 'PHYS';
   } else {
-    tagLabel = 'SCHOOL';
+    tagLabel = 'GENERAL';
   }
 
   if (subject === 'bio') {

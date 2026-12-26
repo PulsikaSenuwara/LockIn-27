@@ -32,6 +32,7 @@ interface PastPaperLibraryProps {
   loading: boolean;
   attempts: readonly PaperAttempt[];
   isAdmin: boolean;
+  isDemoMode?: boolean;
   userId: string | null;
   supabaseConfigured: boolean;
   isAuthenticated: boolean;
@@ -44,7 +45,7 @@ interface PastPaperLibraryProps {
  * Clean monochrome year-grouped Past Papers library for a single subject.
  * - Strictly hides ALL upload/import/delete controls from non-admin users.
  * - Strictly gates ALL Wiwarana labels, counts, and upload hints behind `subject === 'physics'`.
- * - Never injects fake demo papers.
+ * - Never injects fake demo papers for signed-in users.
  */
 export function PastPaperLibrary({
   subject,
@@ -52,6 +53,7 @@ export function PastPaperLibrary({
   loading,
   attempts,
   isAdmin,
+  isDemoMode = false,
   userId,
   supabaseConfigured,
   isAuthenticated,
@@ -338,7 +340,9 @@ export function PastPaperLibrary({
         <div className="divide-y divide-white/[0.07]">
           {subjectPacks.map((pack) => {
             const latestAttempt = latestAttemptByPaperId.get(pack.id) ?? null;
-            const activeDraft = loadMcqPaperDraft(userId, pack.id, pack.totalQuestions);
+            const activeDraft = isDemoMode
+              ? null
+              : loadMcqPaperDraft(userId, pack.id, pack.totalQuestions);
             const wiwaranaCount = allowWiwarana ? Object.keys(pack.wiwaranaPaths).length : 0;
             const confirmingDelete = confirmDeleteId === pack.id;
             const isDeleting = deletingId === pack.id;
@@ -433,7 +437,7 @@ export function PastPaperLibrary({
                           type="button"
                           disabled={isDeleting}
                           onClick={() => void handleAdminDelete(pack)}
-                          className="inline-flex h-9 items-center rounded-full border border-white/40 bg-white/15 px-3 text-xs font-semibold text-white hover:bg-white/25 disabled:opacity-50"
+                          className="inline-flex h-9 items-center rounded-full border border-rose-500/40 bg-rose-600 px-3 text-xs font-semibold text-white transition-colors duration-[180ms] hover:bg-rose-500 disabled:opacity-50"
                         >
                           {isDeleting ? '...' : 'Confirm'}
                         </button>
@@ -441,7 +445,7 @@ export function PastPaperLibrary({
                           type="button"
                           disabled={isDeleting}
                           onClick={() => setConfirmDeleteId(null)}
-                          className="inline-flex h-9 items-center rounded-full border border-white/12 px-2.5 text-xs text-[#A1A1AA] hover:text-white"
+                          className="inline-flex h-9 items-center rounded-full border border-white/12 bg-white/[0.03] px-2.5 text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
                         >
                           Cancel
                         </button>
@@ -451,7 +455,7 @@ export function PastPaperLibrary({
                         type="button"
                         onClick={() => setConfirmDeleteId(pack.id)}
                         aria-label={`Delete ${meta.name} ${pack.year} paper pack`}
-                        className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 text-[#71717A] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                        className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 text-[#71717A] transition-colors duration-[180ms] hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>

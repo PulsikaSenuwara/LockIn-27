@@ -108,7 +108,7 @@ export function TodoListCard({ todos, onAdd, onToggle, onDelete }: TodoListCardP
                 type="button"
                 onClick={() => onDelete(item.id)}
                 aria-label={`Delete "${item.text}"`}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#52525B] opacity-75 transition-[opacity,background-color,color] duration-[180ms] hover:bg-white/[0.08] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#52525B] opacity-75 transition-[opacity,background-color,color] duration-[180ms] hover:bg-rose-500/10 hover:text-rose-300 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
               >
                 <Trash2 className="h-4 w-4" />
               </button>

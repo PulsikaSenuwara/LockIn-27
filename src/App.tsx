@@ -18,11 +18,18 @@ import { McqModePickerModal } from './components/McqModePickerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StudySessionsLogModal } from './components/StudySessionsLogModal';
 import { AuthScreen } from './components/AuthScreen';
+import { DemoModeBanner } from './components/DemoModeBanner';
+import { DemoPastPaperGateModal } from './components/DemoPastPaperGateModal';
 import {
   WeekPlannerView,
   type PlannerBackCommand,
   type PlannerBackOverlayState,
 } from './components/WeekPlannerView';
+import {
+  DEMO_DISPLAY_NAME,
+  DEMO_USER_ID,
+  createDemoWorkspace,
+} from './data/demoData';
 import { SUBJECT_MAP, SYLLABUS_UNITS } from './data/syllabus';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useSpotifyAuth } from './hooks/useSpotify';
@@ -73,7 +80,10 @@ import {
 } from './lib/supabase';
 import type { SessionFilterSubject } from './lib/studySessionsLog';
 import { DEFAULT_EXAM_DATE, getColomboDateKey } from './lib/time';
-import { plannerSubjectToAppSubject } from './lib/weekPlanner';
+import {
+  DEFAULT_WEEKLY_PLAN_TARGETS,
+  plannerSubjectToAppSubject,
+} from './lib/weekPlanner';
 import { pushNativeWidgetSummary } from './lib/widgetBridge';
 import { buildLiveWidgetPayloadFromStore } from './lib/widgetSummary';
 import type {
@@ -92,6 +102,7 @@ import type {
   TopicMedium,
   UnitProgressRecord,
   WeeklyPlanBlock,
+  WeeklyPlanTargets,
 } from './types/lockin';
 
 type RouteState =
@@ -158,6 +169,20 @@ export default function App() {
   const [paperPacks, setPaperPacks] = useState<PaperPack[]>([]);
   const [paperPacksLoading, setPaperPacksLoading] = useState(false);
 
+  // Isolated in-memory Demo Mode state (NEVER persisted to localStorage or Supabase)
+  const [isDemoMode, setIsDemoMode] = useState(false);
+  const [authInitialMode, setAuthInitialMode] = useState<'signin' | 'signup'>('signin');
+  const [demoDisplayName, setDemoDisplayName] = useState<string>(DEMO_DISPLAY_NAME);
+  const [demoStore, setDemoStore] = useState<LockInStoreState | null>(null);
+  const [demoPlannerBlocks, setDemoPlannerBlocks] = useState<WeeklyPlanBlock[]>([]);
+  const [demoPlannerTargets, setDemoPlannerTargets] = useState<WeeklyPlanTargets>(
+    DEFAULT_WEEKLY_PLAN_TARGETS,
+  );
+  const [demoPaperPacks, setDemoPaperPacks] = useState<PaperPack[]>([]);
+  const [demoPaperGateSubject, setDemoPaperGateSubject] = useState<
+    SubjectId | 'generic' | null
+  >(null);
+
   const isTransitioningRef = useRef(false);
   const navSeqRef = useRef(0);
   const routeRef = useRef(route);
@@ -172,6 +197,11 @@ export default function App() {
   const revealSeqRef = useRef(0);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const isDemoModeRef = useRef(isDemoMode);
+  isDemoModeRef.current = isDemoMode;
+  const activeStore = isDemoMode && demoStore ? demoStore : store;
+  const activeStoreRef = useRef(activeStore);
+  activeStoreRef.current = activeStore;
   const deletedSessionIdsRef = useRef<Set<string>>(new Set());
   const syncDebounceRef = useRef<number | null>(null);
   const [cloudSettingsHydratedUserId, setCloudSettingsHydratedUserId] = useState<string | null>(
@@ -220,12 +250,13 @@ export default function App() {
   // Push live state directly to native Android Home Screen Widget whenever study sessions,
   // MCQ completions, manual logs, syllabus coverage, or to-dos change, or app backgrounds.
   useEffect(() => {
-    if (!supabaseAuth.isNativeWidgetHost || !supabaseAuth.user) return;
+    if (isDemoMode || !supabaseAuth.isNativeWidgetHost || !supabaseAuth.user) return;
     const timer = window.setTimeout(() => {
       void pushNativeWidgetSummary(buildLiveWidgetPayloadFromStore(storeRef.current));
     }, 150);
     return () => window.clearTimeout(timer);
   }, [
+    isDemoMode,
     supabaseAuth.isNativeWidgetHost,
     supabaseAuth.user,
     store.study_sessions,
@@ -234,7 +265,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!supabaseAuth.isNativeWidgetHost || !supabaseAuth.user) return;
+    if (isDemoMode || !supabaseAuth.isNativeWidgetHost || !supabaseAuth.user) return;
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
         void pushNativeWidgetSummary(buildLiveWidgetPayloadFromStore(storeRef.current));
@@ -242,16 +273,30 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [supabaseAuth.isNativeWidgetHost, supabaseAuth.user]);
+  }, [isDemoMode, supabaseAuth.isNativeWidgetHost, supabaseAuth.user]);
+
   const cloudSettingsLoadedForUser =
-    Boolean(supabaseAuth.user) && cloudSettingsHydratedUserId === supabaseAuth.user?.id;
+    !isDemoMode &&
+    Boolean(supabaseAuth.user) &&
+    cloudSettingsHydratedUserId === supabaseAuth.user?.id;
   const spotify = useSpotifyAuth({
-    userId: supabaseAuth.user?.id ?? null,
+    userId: isDemoMode ? null : (supabaseAuth.user?.id ?? null),
     authLoading: supabaseAuth.loading,
-    cloudRefreshToken: cloudSpotifyRefreshToken,
+    cloudRefreshToken: isDemoMode ? null : cloudSpotifyRefreshToken,
     cloudSettingsLoaded: cloudSettingsLoadedForUser,
     onCloudRefreshTokenChange: setCloudSpotifyRefreshToken,
   });
+
+  // If a real Supabase session becomes active, immediately leave Demo Mode.
+  useEffect(() => {
+    if (supabaseAuth.user && isDemoMode) {
+      setIsDemoMode(false);
+      setDemoPaperGateSubject(null);
+      setDemoStore(null);
+      setDemoPlannerBlocks([]);
+      setDemoPaperPacks([]);
+    }
+  }, [supabaseAuth.user, isDemoMode]);
 
   // When signed out, immediately clear all active views/overlays and hydration markers without wiping per-user Spotify tokens.
   useEffect(() => {
@@ -261,6 +306,7 @@ export default function App() {
       setInstallModalOpen(false);
       setSessionLogOpen(false);
       setPendingPaperLaunch(null);
+      setDemoPaperGateSubject(null);
       setOverlayOpen(false);
       setMcqBackState({
         timeUpOpen: false,
@@ -288,6 +334,54 @@ export default function App() {
       }
     }
   }, [supabaseAuth.user]);
+
+  // Enter & exit isolated in-memory Demo Mode (zero Supabase calls, zero localStorage writes)
+  const handleEnterDemo = useCallback(() => {
+    const seed = createDemoWorkspace(new Date());
+    setDemoDisplayName(seed.displayName);
+    setDemoStore(seed.store);
+    setDemoPlannerBlocks(seed.weeklyPlanBlocks);
+    setDemoPlannerTargets(seed.weeklyPlanTargets);
+    setDemoPaperPacks(seed.paperPacks);
+    setDemoPaperGateSubject(null);
+    setSettingsOpen(false);
+    setInstallModalOpen(false);
+    setSessionLogOpen(false);
+    setPendingPaperLaunch(null);
+    setOverlayOpen(false);
+    setRoute({ view: 'home' });
+    setIsDemoMode(true);
+  }, []);
+
+  const handleExitDemo = useCallback((targetMode: 'signin' | 'signup') => {
+    setIsDemoMode(false);
+    setDemoPaperGateSubject(null);
+    setDemoStore(null);
+    setDemoPlannerBlocks([]);
+    setDemoPlannerTargets(DEFAULT_WEEKLY_PLAN_TARGETS);
+    setDemoPaperPacks([]);
+    setDemoDisplayName(DEMO_DISPLAY_NAME);
+    setSettingsOpen(false);
+    setInstallModalOpen(false);
+    setSessionLogOpen(false);
+    setPendingPaperLaunch(null);
+    setOverlayOpen(false);
+    setRoute({ view: 'home' });
+    setAuthInitialMode(targetMode);
+  }, []);
+
+  const handleDemoSaveBlock = useCallback((block: WeeklyPlanBlock, isNew: boolean) => {
+    setDemoPlannerBlocks((prev) => {
+      if (isNew || !prev.some((b) => b.id === block.id)) {
+        return [...prev, block];
+      }
+      return prev.map((b) => (b.id === block.id ? block : b));
+    });
+  }, []);
+
+  const handleDemoDeleteBlock = useCallback((blockId: string) => {
+    setDemoPlannerBlocks((prev) => prev.filter((b) => b.id !== blockId));
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -325,6 +419,7 @@ export default function App() {
 
   const scheduleCloudSync = useCallback(
     (nextState: LockInStoreState) => {
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (!uid) return;
       if (syncDebounceRef.current !== null) {
@@ -343,6 +438,14 @@ export default function App() {
       key: K,
       updater: (prev: LockInStoreState[K]) => LockInStoreState[K],
     ) => {
+      if (isDemoModeRef.current) {
+        setDemoStore((prev) => {
+          if (!prev) return prev;
+          const nextVal = updater(prev[key]);
+          return { ...prev, [key]: nextVal };
+        });
+        return;
+      }
       setStore((prev) => {
         const nextVal = updater(prev[key]);
         saveStoreSlice(key, nextVal);
@@ -354,7 +457,7 @@ export default function App() {
     [scheduleCloudSync],
   );
 
-  // Settings — immediately upsert app_settings to Supabase when signed in.
+  // Settings — immediately upsert app_settings to Supabase when signed in (memory-only in Demo Mode).
   const handleUpdateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       const normalizedPatch: Partial<AppSettings> = {
@@ -362,7 +465,7 @@ export default function App() {
         examDate: DEFAULT_EXAM_DATE,
       };
       const nextSettings: AppSettings = {
-        ...storeRef.current.app_settings,
+        ...activeStoreRef.current.app_settings,
         ...normalizedPatch,
         examDate: DEFAULT_EXAM_DATE,
       };
@@ -371,6 +474,7 @@ export default function App() {
         ...normalizedPatch,
         examDate: DEFAULT_EXAM_DATE,
       }));
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (uid) {
         void upsertAppSettingsToSupabase(uid, nextSettings, storeRef.current.pinned_playlists);
@@ -423,7 +527,7 @@ export default function App() {
   const handleDeleteTodo = useCallback(
     (id: string) => {
       updateSlice('todos', (prev) => prev.filter((item) => item.id !== id));
-      if (supabaseAuth.user) void deleteRemoteRow('todos', id);
+      if (!isDemoModeRef.current && supabaseAuth.user) void deleteRemoteRow('todos', id);
     },
     [supabaseAuth.user, updateSlice],
   );
@@ -435,7 +539,7 @@ export default function App() {
       patch: Partial<Pick<UnitProgressRecord, 'status' | 'notes' | 'subtopicProgress'>>,
     ) => {
       const nowIso = new Date().toISOString();
-      const prevRecord = storeRef.current.unit_statuses[unitId] ?? {
+      const prevRecord = activeStoreRef.current.unit_statuses[unitId] ?? {
         unitId,
         status: 'Not Started' as const,
         notes: '',
@@ -464,6 +568,7 @@ export default function App() {
         };
       });
 
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (uid && (patch.status !== undefined || patch.subtopicProgress !== undefined)) {
         void upsertUnitStatusToSupabase(uid, nextRecord);
@@ -501,7 +606,7 @@ export default function App() {
   const handleDeletePastPaperLog = useCallback(
     (id: string) => {
       updateSlice('past_paper_logs', (prev) => prev.filter((l) => l.id !== id));
-      if (supabaseAuth.user) void deleteRemoteRow('past_paper_logs', id);
+      if (!isDemoModeRef.current && supabaseAuth.user) void deleteRemoteRow('past_paper_logs', id);
     },
     [supabaseAuth.user, updateSlice],
   );
@@ -533,7 +638,7 @@ export default function App() {
   const handleDeleteMistake = useCallback(
     (id: string) => {
       updateSlice('mistakes', (prev) => prev.filter((m) => m.id !== id));
-      if (supabaseAuth.user) void deleteRemoteRow('mistakes', id);
+      if (!isDemoModeRef.current && supabaseAuth.user) void deleteRemoteRow('mistakes', id);
     },
     [supabaseAuth.user, updateSlice],
   );
@@ -555,7 +660,7 @@ export default function App() {
   const handleDeleteResource = useCallback(
     (id: string) => {
       updateSlice('resources', (prev) => prev.filter((r) => r.id !== id));
-      if (supabaseAuth.user) void deleteRemoteRow('resources', id);
+      if (!isDemoModeRef.current && supabaseAuth.user) void deleteRemoteRow('resources', id);
     },
     [supabaseAuth.user, updateSlice],
   );
@@ -563,7 +668,7 @@ export default function App() {
   // Pinned Spotify Playlists (immediately synced to Supabase app_settings when signed in)
   const handleAddPinnedPlaylist = useCallback(
     (name: string, playlistId: string) => {
-      const prev = storeRef.current.pinned_playlists;
+      const prev = activeStoreRef.current.pinned_playlists;
       if (prev.some((p) => p.playlistId === playlistId)) return;
       const next = [
         ...prev,
@@ -575,6 +680,7 @@ export default function App() {
         },
       ];
       updateSlice('pinned_playlists', () => next);
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (uid) {
         void upsertAppSettingsToSupabase(uid, storeRef.current.app_settings, next);
@@ -585,8 +691,9 @@ export default function App() {
 
   const handleRemovePinnedPlaylist = useCallback(
     (id: string) => {
-      const next = storeRef.current.pinned_playlists.filter((p) => p.id !== id);
+      const next = activeStoreRef.current.pinned_playlists.filter((p) => p.id !== id);
       updateSlice('pinned_playlists', () => next);
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (uid) {
         void upsertAppSettingsToSupabase(uid, storeRef.current.app_settings, next);
@@ -597,7 +704,7 @@ export default function App() {
 
   const handleReorderPinnedPlaylist = useCallback(
     (id: string, direction: 'up' | 'down') => {
-      const prev = storeRef.current.pinned_playlists;
+      const prev = activeStoreRef.current.pinned_playlists;
       const idx = prev.findIndex((p) => p.id === id);
       if (idx === -1) return;
       const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
@@ -606,6 +713,7 @@ export default function App() {
       const [moved] = next.splice(idx, 1);
       next.splice(targetIdx, 0, moved);
       updateSlice('pinned_playlists', () => next);
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (uid) {
         void upsertAppSettingsToSupabase(uid, storeRef.current.app_settings, next);
@@ -619,6 +727,10 @@ export default function App() {
     (initialSubject: SessionFilterSubject = 'all') => {
       setSessionLogInitialSubject(initialSubject);
       setSessionLogOpen(true);
+      if (isDemoModeRef.current) {
+        setSessionLogLoading(false);
+        return;
+      }
       const uid = supabaseAuth.user?.id;
       if (!uid) return;
       setSessionLogLoading(true);
@@ -651,8 +763,11 @@ export default function App() {
 
   const handleAddManualStudySession = useCallback(
     (session: StudySession) => {
-      deletedSessionIdsRef.current.delete(session.id);
+      if (!isDemoModeRef.current) {
+        deletedSessionIdsRef.current.delete(session.id);
+      }
       updateSlice('study_sessions', (prev) => [session, ...prev]);
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (uid) {
         void upsertStudySessionToSupabase(uid, session);
@@ -663,8 +778,11 @@ export default function App() {
 
   const handleDeleteStudySession = useCallback(
     (sessionId: string) => {
-      deletedSessionIdsRef.current.add(sessionId);
+      if (!isDemoModeRef.current) {
+        deletedSessionIdsRef.current.add(sessionId);
+      }
       updateSlice('study_sessions', (prev) => prev.filter((s) => s.id !== sessionId));
+      if (isDemoModeRef.current) return;
       const uid = supabaseAuth.user?.id;
       if (uid) {
         void deleteStudySessionFromSupabase(uid, sessionId);
@@ -682,6 +800,7 @@ export default function App() {
    */
   const handleCompletePaperAttempt = useCallback(
     (attempt: PaperAttempt, startedAtIso: string, sessionMode: McqSessionMode) => {
+      if (isDemoModeRef.current) return;
       updateSlice('paper_attempts', (prev) =>
         prev.some((existing) => existing.id === attempt.id) ? prev : [attempt, ...prev],
       );
@@ -772,6 +891,10 @@ export default function App() {
 
   const handleRequestStartPaper = useCallback(
     (pack: PaperPack, returnTo: 'subject' | 'papers', sourceEl: Element | null) => {
+      if (isDemoModeRef.current) {
+        setDemoPaperGateSubject(pack.subject);
+        return;
+      }
       if (!supabaseAuth.user) return;
       const existingDraft = loadMcqPaperDraft(
         supabaseAuth.user.id,
@@ -800,6 +923,12 @@ export default function App() {
   const handleStartPlannerBlock = useCallback(
     (block: WeeklyPlanBlock, sourceEl: Element | null) => {
       const appSubject = plannerSubjectToAppSubject(block.subject);
+
+      // In Demo Mode, NEVER fetch private paper packs or enter MCQ Mode — show the clear Past Paper Gate modal
+      if (isDemoModeRef.current && (block.blockType === 'paper' || Boolean(block.linkedPaperId))) {
+        setDemoPaperGateSubject(appSubject ?? 'generic');
+        return;
+      }
 
       // Paper blocks (or any block with linked_paper_id) jump straight into MCQ Mode
       if (block.linkedPaperId) {
@@ -842,9 +971,13 @@ export default function App() {
     hasUser: Boolean(supabaseAuth.user),
   });
   const isAuthenticated = authGateState === 'authenticated';
+  const canAccessApp = isAuthenticated || isDemoMode;
+  const activePaperPacks = isDemoMode ? demoPaperPacks : paperPacks;
+  const activeDisplayName = isDemoMode ? demoDisplayName : supabaseAuth.displayName;
+  const activeUserId = isDemoMode ? DEMO_USER_ID : (supabaseAuth.user?.id ?? null);
 
-  // Centralized Android / browser back-navigation state snapshot (inactive unless authenticated)
-  const backNavSnapshot: BackNavSnapshot = isAuthenticated
+  // Centralized Android / browser back-navigation state snapshot (active when signed in or in Demo Mode)
+  const backNavSnapshot: BackNavSnapshot = canAccessApp
     ? {
         routeView: route.view,
         mcqReturnTo: route.view === 'mcq-session' ? route.returnTo : undefined,
@@ -852,6 +985,7 @@ export default function App() {
         settingsOpen,
         sessionLogOpen,
         authModalOpen: false,
+        demoPaperGateOpen: Boolean(demoPaperGateSubject),
         mcqModePickerOpen: Boolean(pendingPaperLaunch),
         mcqTimeUpOpen: route.view === 'mcq-session' && mcqBackState.timeUpOpen,
         mcqSubmitSheetOpen: route.view === 'mcq-session' && mcqBackState.submitSheetOpen,
@@ -872,6 +1006,7 @@ export default function App() {
         settingsOpen: false,
         sessionLogOpen: false,
         authModalOpen: false,
+        demoPaperGateOpen: false,
         mcqModePickerOpen: false,
         mcqTimeUpOpen: false,
         mcqSubmitSheetOpen: false,
@@ -914,6 +1049,9 @@ export default function App() {
         setSessionLogOpen(false);
         break;
       case 'close-auth-modal':
+        break;
+      case 'close-demo-paper-gate':
+        setDemoPaperGateSubject(null);
         break;
       case 'close-mcq-mode-picker':
         setPendingPaperLaunch(null);
@@ -1031,13 +1169,15 @@ export default function App() {
   }, [shouldGuardBack]);
 
   const isFullscreenFocus =
-    isAuthenticated && (route.view === 'study' || route.view === 'mcq-session');
+    canAccessApp && (route.view === 'study' || route.view === 'mcq-session');
   const cloudSettingsLoading =
-    Boolean(supabaseAuth.user) && cloudSettingsHydratedUserId !== supabaseAuth.user?.id;
+    !isDemoMode &&
+    Boolean(supabaseAuth.user) &&
+    cloudSettingsHydratedUserId !== supabaseAuth.user?.id;
   const showFirstMediumModal = shouldPromptFirstLoginMedium({
     splashDone,
-    isAuthenticated,
-    authGateOpen: authGateState === 'auth',
+    isAuthenticated: isAuthenticated && !isDemoMode,
+    authGateOpen: !canAccessApp && authGateState === 'auth',
     authLoading: authGateState === 'loading',
     cloudSettingsLoading,
     hasSelectedMedium: store.app_settings.hasSelectedMedium,
@@ -1070,7 +1210,8 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div
-        data-route={isAuthenticated ? route.view : 'auth'}
+        data-route={canAccessApp ? route.view : 'auth'}
+        data-demo-mode={isDemoMode ? 'true' : 'false'}
         data-bg-mode="galaxy"
         data-sweeping={isSweeping ? 'true' : 'false'}
         className="relative min-h-dvh w-full bg-[#0A0A0C] text-white"
@@ -1084,7 +1225,7 @@ export default function App() {
         {/* Permanent desktop-only monochrome wireframe cursor spaceship (auto-hidden on touch, Study Mode & Fullscreen MCQ Mode) */}
         <CursorSpaceship
           enabled={true}
-          routeView={isAuthenticated && route.view !== 'planner' ? route.view : 'home'}
+          routeView={canAccessApp && route.view !== 'planner' ? route.view : 'home'}
           sweeping={isSweeping || overlayOpen || sessionLogOpen}
         />
 
@@ -1094,9 +1235,21 @@ export default function App() {
         {/* Brief liquid-metal splash screen — unmounts cleanly after initial load */}
         {!splashDone && <LiquidMetalSplash onDone={handleSplashDone} />}
 
-        {/* Strict Mandatory Auth Gate — render ONLY AuthScreen when unauthenticated */}
-        {!isAuthenticated ? (
-          <AuthScreen auth={supabaseAuth} />
+        {/* Sticky top Demo Mode banner — clearly visible whenever exploring in Demo Mode */}
+        {isDemoMode && (
+          <DemoModeBanner
+            onSignUp={() => handleExitDemo('signup')}
+            onExitDemo={() => handleExitDemo('signin')}
+          />
+        )}
+
+        {/* Strict Mandatory Auth Gate — render ONLY AuthScreen when unauthenticated (unless isolated Demo Mode is active) */}
+        {!canAccessApp ? (
+          <AuthScreen
+            auth={supabaseAuth}
+            initialMode={authInitialMode}
+            onEnterDemo={handleEnterDemo}
+          />
         ) : (
           <div
             key={
@@ -1126,18 +1279,26 @@ export default function App() {
           >
             {route.view === 'home' && (
               <HomeDashboard
-                userId={supabaseAuth.user?.id ?? null}
-                displayName={supabaseAuth.displayName}
-                topicMedium={store.app_settings.topicMedium}
-                sessions={store.study_sessions}
-                unitStatuses={store.unit_statuses}
-                todos={store.todos}
-                paperPacks={paperPacks}
-                homeCards={store.app_settings.homeCards}
-                homeCardOrder={store.app_settings.homeCardOrder}
-                spotifyTier={spotify.tier}
-                spotifyConnecting={spotify.connecting}
+                userId={activeUserId}
+                isDemoMode={isDemoMode}
+                demoBlocks={isDemoMode ? demoPlannerBlocks : undefined}
+                onDemoSaveBlock={isDemoMode ? handleDemoSaveBlock : undefined}
+                onDemoDeleteBlock={isDemoMode ? handleDemoDeleteBlock : undefined}
+                displayName={activeDisplayName}
+                topicMedium={activeStore.app_settings.topicMedium}
+                sessions={activeStore.study_sessions}
+                unitStatuses={activeStore.unit_statuses}
+                todos={activeStore.todos}
+                paperPacks={activePaperPacks}
+                homeCards={activeStore.app_settings.homeCards}
+                homeCardOrder={activeStore.app_settings.homeCardOrder}
+                spotifyTier={isDemoMode ? 'disconnected' : spotify.tier}
+                spotifyConnecting={isDemoMode ? false : spotify.connecting}
                 onConnectSpotify={() => {
+                  if (isDemoMode) {
+                    setSettingsOpen(true);
+                    return;
+                  }
                   if (spotify.configured) {
                     void spotify.connect();
                   } else {
@@ -1161,12 +1322,17 @@ export default function App() {
               />
             )}
 
-            {route.view === 'planner' && supabaseAuth.user && (
+            {route.view === 'planner' && activeUserId && (
               <WeekPlannerView
-                userId={supabaseAuth.user.id}
-                topicMedium={store.app_settings.topicMedium}
-                localSessions={store.study_sessions}
-                paperPacks={paperPacks}
+                userId={activeUserId}
+                isDemoMode={isDemoMode}
+                demoBlocks={isDemoMode ? demoPlannerBlocks : undefined}
+                demoTargets={isDemoMode ? demoPlannerTargets : undefined}
+                onDemoBlocksChange={isDemoMode ? setDemoPlannerBlocks : undefined}
+                onDemoTargetsChange={isDemoMode ? setDemoPlannerTargets : undefined}
+                topicMedium={activeStore.app_settings.topicMedium}
+                localSessions={activeStore.study_sessions}
+                paperPacks={activePaperPacks}
                 onBack={(sourceEl) => navigateWithSweep({ view: 'home' }, sourceEl)}
                 onOpenSettings={() => {
                   setSettingsOpen(true);
@@ -1180,24 +1346,29 @@ export default function App() {
             {route.view === 'subject' && (
               <SubjectView
                 subject={route.subject}
-                topicMedium={store.app_settings.topicMedium}
-                unitStatuses={store.unit_statuses}
-                sessions={store.study_sessions}
-                pastPaperLogs={store.past_paper_logs}
-                mistakes={store.mistakes}
-                resources={store.resources}
-                paperPacks={paperPacks}
-                paperPacksLoading={paperPacksLoading}
-                paperAttempts={store.paper_attempts}
-                isAdmin={isAdminToolsActive({
-                  supabaseConfigured: supabaseAuth.configured,
-                  isAuthenticated: Boolean(supabaseAuth.user),
-                  isAdmin: supabaseAuth.isAdmin,
-                  adminModeEnabled: adminMode,
-                })}
-                userId={supabaseAuth.user?.id ?? null}
-                supabaseConfigured={supabaseAuth.configured}
-                isAuthenticated={Boolean(supabaseAuth.user)}
+                topicMedium={activeStore.app_settings.topicMedium}
+                unitStatuses={activeStore.unit_statuses}
+                sessions={activeStore.study_sessions}
+                pastPaperLogs={activeStore.past_paper_logs}
+                mistakes={activeStore.mistakes}
+                resources={activeStore.resources}
+                paperPacks={activePaperPacks}
+                paperPacksLoading={isDemoMode ? false : paperPacksLoading}
+                paperAttempts={activeStore.paper_attempts}
+                isAdmin={
+                  isDemoMode
+                    ? false
+                    : isAdminToolsActive({
+                        supabaseConfigured: supabaseAuth.configured,
+                        isAuthenticated: Boolean(supabaseAuth.user),
+                        isAdmin: supabaseAuth.isAdmin,
+                        adminModeEnabled: adminMode,
+                      })
+                }
+                isDemoMode={isDemoMode}
+                userId={activeUserId}
+                supabaseConfigured={isDemoMode ? false : supabaseAuth.configured}
+                isAuthenticated={isDemoMode ? false : Boolean(supabaseAuth.user)}
                 onBack={(sourceEl) => navigateWithSweep({ view: 'home' }, sourceEl)}
                 onOpenSessionLog={(subj) => handleOpenSessionLog(subj)}
                 onOpenSettings={() => {
@@ -1206,13 +1377,21 @@ export default function App() {
                 onStartStudy={(unitId, sourceEl) =>
                   navigateWithSweep({ view: 'study', subject: route.subject, unitId }, sourceEl)
                 }
-                onOpenPapersHub={(sourceEl) =>
-                  navigateWithSweep({ view: 'papers', subject: route.subject }, sourceEl)
-                }
+                onOpenPapersHub={(sourceEl) => {
+                  if (isDemoMode) {
+                    setDemoPaperGateSubject(route.subject);
+                    return;
+                  }
+                  navigateWithSweep({ view: 'papers', subject: route.subject }, sourceEl);
+                }}
                 onStartPaper={(pack, sourceEl) =>
                   handleRequestStartPaper(pack, 'subject', sourceEl)
                 }
-                onReviewPaper={(pack, attempt, sourceEl) =>
+                onReviewPaper={(pack, attempt, sourceEl) => {
+                  if (isDemoMode) {
+                    setDemoPaperGateSubject(pack.subject);
+                    return;
+                  }
                   navigateWithSweep(
                     {
                       view: 'mcq-session',
@@ -1223,9 +1402,11 @@ export default function App() {
                       returnTo: 'subject',
                     },
                     sourceEl,
-                  )
-                }
-                onRefreshPaperPacks={() => void refreshPaperPacks()}
+                  );
+                }}
+                onRefreshPaperPacks={() => {
+                  if (!isDemoMode) void refreshPaperPacks();
+                }}
                 onUpdateUnit={handleUpdateUnit}
                 onAddPastPaperLog={handleAddPastPaperLog}
                 onUpdatePastPaperLog={handleUpdatePastPaperLog}
@@ -1238,7 +1419,7 @@ export default function App() {
               />
             )}
 
-            {route.view === 'papers' && (
+            {!isDemoMode && route.view === 'papers' && (
               <PastPapersHub
                 subject={route.subject}
                 packs={paperPacks}
@@ -1283,20 +1464,20 @@ export default function App() {
               <StudyMode
                 subject={route.subject}
                 initialUnitId={route.unitId}
-                topicMedium={store.app_settings.topicMedium}
-                audioSource={store.app_settings.audioSource}
+                topicMedium={activeStore.app_settings.topicMedium}
+                audioSource={activeStore.app_settings.audioSource}
                 onChangeAudioSource={(source: AudioSourceMode) =>
                   handleUpdateSettings({ audioSource: source })
                 }
-                ambientPreset={store.app_settings.ambientPreset}
-                ambientVolume={store.app_settings.ambientVolume}
+                ambientPreset={activeStore.app_settings.ambientPreset}
+                ambientVolume={activeStore.app_settings.ambientVolume}
                 onUpdateAmbient={(preset: AmbientPresetId, volume: number) =>
                   handleUpdateSettings({ ambientPreset: preset, ambientVolume: volume })
                 }
-                spotifyTier={spotify.tier}
-                spotifyAutoSync={store.app_settings.spotifyAutoSync}
-                spotifyMonochromeArt={store.app_settings.spotifyMonochromeArt}
-                pinnedPlaylists={store.pinned_playlists}
+                spotifyTier={isDemoMode ? 'disconnected' : spotify.tier}
+                spotifyAutoSync={activeStore.app_settings.spotifyAutoSync}
+                spotifyMonochromeArt={activeStore.app_settings.spotifyMonochromeArt}
+                pinnedPlaylists={activeStore.pinned_playlists}
                 onQuickNote={(text, unitId) =>
                   handleAddMistake({
                     subject: route.subject,
@@ -1317,7 +1498,7 @@ export default function App() {
               />
             )}
 
-            {route.view === 'mcq-session' && (
+            {!isDemoMode && route.view === 'mcq-session' && (
               <PastPaperMcqMode
                 pack={route.pack}
                 userId={supabaseAuth.user?.id ?? null}
@@ -1344,32 +1525,42 @@ export default function App() {
           </div>
         )}
 
-        {/* Authenticated-only Modals & Overlays */}
-        {isAuthenticated && (
+        {/* Active App Modals & Overlays (Authenticated or Isolated Demo Mode) */}
+        {canAccessApp && (
           <>
-            {/* Practice Mode vs Exam Mode chooser modal before opening fullscreen MCQ Mode */}
-            <McqModePickerModal
-              pack={pendingPaperLaunch?.pack ?? null}
-              onClose={() => setPendingPaperLaunch(null)}
-              onSelectMode={(selectedMode, buttonEl) => {
-                if (!pendingPaperLaunch) return;
-                const { pack, returnTo, sourceEl } = pendingPaperLaunch;
-                setPendingPaperLaunch(null);
-                navigateWithSweep(
-                  {
-                    view: 'mcq-session',
-                    subject: pack.subject,
-                    pack,
-                    sessionMode: selectedMode,
-                    reviewAttempt: null,
-                    returnTo,
-                  },
-                  buttonEl ?? sourceEl,
-                );
-              }}
+            {/* Practice Mode vs Exam Mode chooser modal (real authenticated users only) */}
+            {!isDemoMode && (
+              <McqModePickerModal
+                pack={pendingPaperLaunch?.pack ?? null}
+                onClose={() => setPendingPaperLaunch(null)}
+                onSelectMode={(selectedMode, buttonEl) => {
+                  if (!pendingPaperLaunch) return;
+                  const { pack, returnTo, sourceEl } = pendingPaperLaunch;
+                  setPendingPaperLaunch(null);
+                  navigateWithSweep(
+                    {
+                      view: 'mcq-session',
+                      subject: pack.subject,
+                      pack,
+                      sessionMode: selectedMode,
+                      reviewAttempt: null,
+                      returnTo,
+                    },
+                    buttonEl ?? sourceEl,
+                  );
+                }}
+              />
+            )}
+
+            {/* Demo Mode Past Paper Gate Modal (blocks private paper-packs storage access) */}
+            <DemoPastPaperGateModal
+              open={isDemoMode && Boolean(demoPaperGateSubject)}
+              subject={demoPaperGateSubject}
+              onCreateAccount={() => handleExitDemo('signup')}
+              onClose={() => setDemoPaperGateSubject(null)}
             />
 
-            {/* First-open / first-login topicMedium picker modal */}
+            {/* First-open / first-login topicMedium picker modal (never shown in Demo Mode) */}
             <FirstLoginMediumModal
               open={showFirstMediumModal}
               onSelect={handleSelectInitialMedium}
@@ -1380,8 +1571,8 @@ export default function App() {
               <StudySessionsLogModal
                 open={sessionLogOpen}
                 initialSubject={sessionLogInitialSubject}
-                sessions={store.study_sessions}
-                loadingCloud={sessionLogLoading}
+                sessions={activeStore.study_sessions}
+                loadingCloud={isDemoMode ? false : sessionLogLoading}
                 onClose={() => setSessionLogOpen(false)}
                 onAddManualSession={handleAddManualStudySession}
                 onDeleteSession={handleDeleteStudySession}
@@ -1391,12 +1582,18 @@ export default function App() {
             {/* Settings Modal */}
             <SettingsModal
               open={settingsOpen}
-              settings={store.app_settings}
-              pinnedPlaylists={store.pinned_playlists}
+              isDemoMode={isDemoMode}
+              demoDisplayName={demoDisplayName}
+              onDemoDisplayNameChange={setDemoDisplayName}
+              onDemoSignUp={() => handleExitDemo('signup')}
+              onExitDemo={() => handleExitDemo('signin')}
+              settings={activeStore.app_settings}
+              pinnedPlaylists={activeStore.pinned_playlists}
               spotify={spotify}
               supabaseAuth={supabaseAuth}
-              adminMode={adminMode}
+              adminMode={isDemoMode ? false : adminMode}
               onToggleAdminMode={(enabled) => {
+                if (isDemoMode) return;
                 setAdminMode(enabled);
                 writeAdminModePreference(enabled);
               }}
@@ -1420,7 +1617,11 @@ export default function App() {
             role="status"
             className="safe-offline-pill fixed z-50 rounded-full border border-white/15 bg-[#121215]/95 px-3.5 py-1.5 text-xs font-medium text-[#D4D4D8]"
           >
-            {isAuthenticated ? 'Offline · Syncing paused' : 'Offline · Reconnect to sign in'}
+            {canAccessApp
+              ? isDemoMode
+                ? 'Offline · Demo Mode'
+                : 'Offline · Syncing paused'
+              : 'Offline · Reconnect to sign in'}
           </div>
         )}
       </div>

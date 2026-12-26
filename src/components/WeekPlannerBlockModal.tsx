@@ -51,7 +51,7 @@ const SUBJECT_OPTIONS: readonly { value: WeeklyPlanSubject; label: string; short
   { value: 'bio', label: 'Biology', short: 'BIO' },
   { value: 'chem', label: 'Chemistry', short: 'CHEM' },
   { value: 'phys', label: 'Physics', short: 'PHYS' },
-  { value: 'general', label: 'School / General', short: 'GEN' },
+  { value: 'general', label: 'General', short: 'GEN' },
 ] as const;
 
 export function WeekPlannerBlockModal({
@@ -592,7 +592,7 @@ export function WeekPlannerBlockModal({
                       <button
                         type="button"
                         onClick={() => onDelete(editingBlock.id)}
-                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/25 bg-white/12 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-rose-500"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>Confirm Delete</span>
@@ -600,7 +600,7 @@ export function WeekPlannerBlockModal({
                       <button
                         type="button"
                         onClick={() => setConfirmDelete(false)}
-                        className="h-10 rounded-xl px-2.5 text-xs text-[#A1A1AA] hover:text-white"
+                        className="inline-flex h-10 items-center justify-center rounded-xl border border-white/12 bg-white/[0.03] px-3 text-xs font-medium text-[#A1A1AA] transition-colors hover:border-white/25 hover:text-white"
                       >
                         Cancel
                       </button>
@@ -609,7 +609,7 @@ export function WeekPlannerBlockModal({
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(true)}
-                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.03] px-3.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:border-white/25 hover:text-white"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.03] px-3.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>Delete</span>

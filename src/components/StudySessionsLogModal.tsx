@@ -521,7 +521,7 @@ export function StudySessionsLogModal({
                                     onDeleteSession(session.id);
                                     setConfirmDeleteId(null);
                                   }}
-                                  className="inline-flex h-8 items-center justify-center rounded-full bg-white px-3 text-xs font-semibold text-[#0A0A0C] transition-colors hover:bg-[#E4E4E7]"
+                                  className="inline-flex h-8 items-center justify-center rounded-full border border-rose-500/40 bg-rose-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-rose-500"
                                 >
                                   Confirm
                                 </button>
@@ -540,7 +540,7 @@ export function StudySessionsLogModal({
                                 onClick={() => setConfirmDeleteId(session.id)}
                                 aria-label={`Delete ${subjectMeta.name} ${durationLabel} session`}
                                 title="Delete session"
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.03] text-[#71717A] transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-white"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.03] text-[#71717A] transition-colors hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>

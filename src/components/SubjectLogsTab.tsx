@@ -444,7 +444,7 @@ export function SubjectLogsTab({
                         type="button"
                         onClick={() => onDeletePastPaperLog(log.id)}
                         aria-label={`Delete ${log.year} ${log.paperType} score`}
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[#52525B] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[#52525B] transition-colors duration-[180ms] hover:bg-rose-500/10 hover:text-rose-300"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -651,7 +651,7 @@ export function SubjectLogsTab({
                       type="button"
                       onClick={() => onDeleteMistake(m.id)}
                       aria-label={`Delete mistake "${m.title}"`}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#52525B] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#52525B] transition-colors duration-[180ms] hover:bg-rose-500/10 hover:text-rose-300"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -756,7 +756,7 @@ export function SubjectLogsTab({
                       type="button"
                       onClick={() => onDeleteResource(res.id)}
                       aria-label={`Delete resource "${res.title}"`}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-[#52525B] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-[#52525B] transition-colors duration-[180ms] hover:bg-rose-500/10 hover:text-rose-300"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

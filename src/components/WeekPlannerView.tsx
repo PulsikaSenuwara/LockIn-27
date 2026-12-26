@@ -79,6 +79,11 @@ type PlannerViewMode = 'timeline' | 'board';
 
 interface WeekPlannerViewProps {
   userId: string;
+  isDemoMode?: boolean;
+  demoBlocks?: readonly WeeklyPlanBlock[];
+  demoTargets?: WeeklyPlanTargets;
+  onDemoBlocksChange?: (updater: (prev: WeeklyPlanBlock[]) => WeeklyPlanBlock[]) => void;
+  onDemoTargetsChange?: (targets: WeeklyPlanTargets) => void;
   topicMedium: TopicMedium;
   localSessions: readonly StudySession[];
   paperPacks: readonly PaperPack[];
@@ -91,6 +96,11 @@ interface WeekPlannerViewProps {
 
 export function WeekPlannerView({
   userId,
+  isDemoMode = false,
+  demoBlocks,
+  demoTargets,
+  onDemoBlocksChange,
+  onDemoTargetsChange,
   topicMedium,
   localSessions,
   paperPacks,
@@ -108,10 +118,19 @@ export function WeekPlannerView({
   const [viewMode, setViewMode] = useState<PlannerViewMode>('timeline');
   const [selectedMobileDay, setSelectedMobileDay] = useState<number>(todayDow);
 
-  const [blocks, setBlocks] = useState<WeeklyPlanBlock[]>([]);
+  const [remoteBlocks, setRemoteBlocks] = useState<WeeklyPlanBlock[]>([]);
   const [weekSessions, setWeekSessions] = useState<StudySession[] | null>(null);
-  const [targets, setTargets] = useState<WeeklyPlanTargets>(DEFAULT_WEEKLY_PLAN_TARGETS);
-  const [loadingWeek, setLoadingWeek] = useState<boolean>(true);
+  const [remoteTargets, setRemoteTargets] = useState<WeeklyPlanTargets>(DEFAULT_WEEKLY_PLAN_TARGETS);
+  const [loadingWeek, setLoadingWeek] = useState<boolean>(!isDemoMode);
+
+  const blocks = useMemo(
+    () =>
+      isDemoMode
+        ? (demoBlocks ?? []).filter((b) => b.weekStart === weekStart)
+        : remoteBlocks,
+    [demoBlocks, isDemoMode, remoteBlocks, weekStart],
+  );
+  const targets = isDemoMode ? (demoTargets ?? DEFAULT_WEEKLY_PLAN_TARGETS) : remoteTargets;
 
   // Modals & Popovers
   const [blockModalOpen, setBlockModalOpen] = useState<boolean>(false);
@@ -186,26 +205,34 @@ export function WeekPlannerView({
     };
   }, [backActionRef]);
 
-  // Fetch weekly targets once per user
+  // Fetch weekly targets once per user (skipped completely in Demo Mode)
   useEffect(() => {
+    if (isDemoMode) return;
     let active = true;
     void fetchWeeklyPlanTargets(userId).then((res) => {
       if (!active) return;
       if (res.ok) {
-        setTargets(res.targets);
+        setRemoteTargets(res.targets);
       }
     });
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, [isDemoMode, userId]);
 
-  // Fetch weekly_plans AND 7-day study_sessions for active week_start ONLY
+  // Fetch weekly_plans AND 7-day study_sessions for active week_start ONLY (skipped completely in Demo Mode)
   useEffect(() => {
-    let active = true;
-    setLoadingWeek(true);
     setCopyPopoverOpen(false);
     setPrevWeekBlocks(null);
+
+    if (isDemoMode) {
+      setWeekSessions(null);
+      setLoadingWeek(false);
+      return;
+    }
+
+    let active = true;
+    setLoadingWeek(true);
 
     void Promise.all([
       fetchWeeklyPlansForWeek(userId, weekStart),
@@ -213,9 +240,9 @@ export function WeekPlannerView({
     ]).then(([plansRes, sessionsRes]) => {
       if (!active) return;
       if (plansRes.ok) {
-        setBlocks(plansRes.blocks);
+        setRemoteBlocks(plansRes.blocks);
       } else {
-        setBlocks([]);
+        setRemoteBlocks([]);
         showToast(`Could not load week plan: ${plansRes.error}`, true);
       }
       if (sessionsRes.ok) {
@@ -229,7 +256,7 @@ export function WeekPlannerView({
     return () => {
       active = false;
     };
-  }, [showToast, userId, weekStart]);
+  }, [isDemoMode, showToast, userId, weekStart]);
 
   // Merge fetched 7-day study_sessions with live localSessions so newly completed sessions show immediately
   const effectiveSessions = useMemo(() => {
@@ -322,58 +349,79 @@ export function WeekPlannerView({
 
   const handleSaveBlock = useCallback(
     (saved: WeeklyPlanBlock, isNew: boolean) => {
-      const snapshot = blocks;
       setBlockModalOpen(false);
 
+      if (isDemoMode) {
+        onDemoBlocksChange?.((prev) =>
+          isNew ? [...prev, saved] : prev.map((b) => (b.id === saved.id ? saved : b)),
+        );
+        return;
+      }
+
+      const snapshot = remoteBlocks;
       if (saved.weekStart === weekStart) {
-        setBlocks((prev) =>
+        setRemoteBlocks((prev) =>
           isNew ? [...prev, saved] : prev.map((b) => (b.id === saved.id ? saved : b)),
         );
       }
 
       void upsertWeeklyPlanBlock(userId, saved).then((res) => {
         if (!res.ok) {
-          setBlocks(snapshot);
+          setRemoteBlocks(snapshot);
           showToast(`Failed to save block: ${res.error}`, true);
         }
       });
     },
-    [blocks, showToast, userId, weekStart],
+    [isDemoMode, onDemoBlocksChange, remoteBlocks, showToast, userId, weekStart],
   );
 
   const handleToggleCompleted = useCallback(
     (block: WeeklyPlanBlock) => {
       if (block.blockType === 'class') return;
       const nextCompleted = !block.completed;
-      const snapshot = blocks;
-      setBlocks((prev) =>
+
+      if (isDemoMode) {
+        onDemoBlocksChange?.((prev) =>
+          prev.map((b) => (b.id === block.id ? { ...b, completed: nextCompleted } : b)),
+        );
+        return;
+      }
+
+      const snapshot = remoteBlocks;
+      setRemoteBlocks((prev) =>
         prev.map((b) => (b.id === block.id ? { ...b, completed: nextCompleted } : b)),
       );
 
       void updateWeeklyPlanBlockCompletion(userId, block.id, nextCompleted).then((res) => {
         if (!res.ok) {
-          setBlocks(snapshot);
+          setRemoteBlocks(snapshot);
           showToast(`Could not update completion: ${res.error}`, true);
         }
       });
     },
-    [blocks, showToast, userId],
+    [isDemoMode, onDemoBlocksChange, remoteBlocks, showToast, userId],
   );
 
   const handleDeleteBlock = useCallback(
     (blockId: string) => {
-      const snapshot = blocks;
       setBlockModalOpen(false);
-      setBlocks((prev) => prev.filter((b) => b.id !== blockId));
+
+      if (isDemoMode) {
+        onDemoBlocksChange?.((prev) => prev.filter((b) => b.id !== blockId));
+        return;
+      }
+
+      const snapshot = remoteBlocks;
+      setRemoteBlocks((prev) => prev.filter((b) => b.id !== blockId));
 
       void deleteWeeklyPlanBlock(userId, blockId).then((res) => {
         if (!res.ok) {
-          setBlocks(snapshot);
+          setRemoteBlocks(snapshot);
           showToast(`Failed to delete block: ${res.error}`, true);
         }
       });
     },
-    [blocks, showToast, userId],
+    [isDemoMode, onDemoBlocksChange, remoteBlocks, showToast, userId],
   );
 
   const openTargetEditor = useCallback(() => {
@@ -387,24 +435,31 @@ export function WeekPlannerView({
   }, [targets]);
 
   const handleSaveTargets = useCallback(() => {
-    const prevTargets = targets;
     const nextTargets: WeeklyPlanTargets = {
       bioHours: sanitizeTargetHours(targetDraft.bio, targets.bioHours),
       chemHours: sanitizeTargetHours(targetDraft.chem, targets.chemHours),
       physHours: sanitizeTargetHours(targetDraft.phys, targets.physHours),
     };
-    setTargets(nextTargets);
     setTargetPopoverOpen(false);
+
+    if (isDemoMode) {
+      onDemoTargetsChange?.(nextTargets);
+      showToast('Weekly targets updated');
+      return;
+    }
+
+    const prevTargets = remoteTargets;
+    setRemoteTargets(nextTargets);
 
     void upsertWeeklyPlanTargets(userId, nextTargets).then((res) => {
       if (!res.ok) {
-        setTargets(prevTargets);
+        setRemoteTargets(prevTargets);
         showToast(`Failed to save targets: ${res.error}`, true);
       } else {
         showToast('Weekly targets updated');
       }
     });
-  }, [showToast, targetDraft, targets, userId]);
+  }, [isDemoMode, onDemoTargetsChange, remoteTargets, showToast, targetDraft, targets, userId]);
 
   const handleToggleCopyPopover = useCallback(() => {
     setTargetPopoverOpen(false);
@@ -414,6 +469,13 @@ export function WeekPlannerView({
     }
     setCopyPopoverOpen(true);
     const prevWeekStart = shiftWeekStart(weekStart, -1);
+
+    if (isDemoMode) {
+      setLoadingPrevWeek(false);
+      setPrevWeekBlocks((demoBlocks ?? []).filter((b) => b.weekStart === prevWeekStart));
+      return;
+    }
+
     setLoadingPrevWeek(true);
     void fetchWeeklyPlansForWeek(userId, prevWeekStart).then((res) => {
       setLoadingPrevWeek(false);
@@ -424,7 +486,7 @@ export function WeekPlannerView({
         showToast(`Could not fetch last week: ${res.error}`, true);
       }
     });
-  }, [copyPopoverOpen, showToast, userId, weekStart]);
+  }, [copyPopoverOpen, demoBlocks, isDemoMode, showToast, userId, weekStart]);
 
   const handleExecuteCopyLastWeek = useCallback(
     (mode: CopyWeekMode) => {
@@ -447,27 +509,48 @@ export function WeekPlannerView({
         return;
       }
 
-      const snapshot = blocks;
-      setBlocks((prev) => [...prev, ...toInsert]);
+      if (isDemoMode) {
+        onDemoBlocksChange?.((prev) => [...prev, ...toInsert]);
+        showToast(`Copied ${toInsert.length} ${toInsert.length === 1 ? 'block' : 'blocks'} from last week`);
+        return;
+      }
+
+      const snapshot = remoteBlocks;
+      setRemoteBlocks((prev) => [...prev, ...toInsert]);
 
       void upsertWeeklyPlanBlocks(userId, toInsert).then((res) => {
         if (!res.ok) {
-          setBlocks(snapshot);
+          setRemoteBlocks(snapshot);
           showToast(`Failed to copy blocks: ${res.error}`, true);
         } else {
           showToast(`Copied ${toInsert.length} ${toInsert.length === 1 ? 'block' : 'blocks'} from last week`);
         }
       });
     },
-    [blocks, prevWeekBlocks, showToast, userId, weekStart],
+    [blocks, isDemoMode, onDemoBlocksChange, prevWeekBlocks, remoteBlocks, showToast, userId, weekStart],
   );
 
   const handleRolloverUnfinished = useCallback(() => {
     if (rolloverPlan.updates.length === 0) return;
-    const snapshot = blocks;
     const updateMap = new Map(rolloverPlan.updates.map((u) => [u.id, u]));
 
-    setBlocks((prev) =>
+    if (isDemoMode) {
+      onDemoBlocksChange?.((prev) =>
+        prev.map((b) => {
+          const upd = updateMap.get(b.id);
+          if (!upd) return b;
+          return { ...b, weekStart: upd.weekStart, dayOfWeek: upd.dayOfWeek };
+        }),
+      );
+      const count = rolloverPlan.updates.length;
+      showToast(
+        `Moved ${count} unfinished ${count === 1 ? 'block' : 'blocks'} to ${rolloverPlan.destinationLabel}`,
+      );
+      return;
+    }
+
+    const snapshot = remoteBlocks;
+    setRemoteBlocks((prev) =>
       prev
         .map((b) => {
           const upd = updateMap.get(b.id);
@@ -479,7 +562,7 @@ export function WeekPlannerView({
 
     void applyWeeklyPlanRolloverUpdates(userId, rolloverPlan.updates).then((res) => {
       if (!res.ok) {
-        setBlocks(snapshot);
+        setRemoteBlocks(snapshot);
         showToast(`Roll over failed: ${res.error}`, true);
       } else {
         const count = rolloverPlan.updates.length;
@@ -488,7 +571,7 @@ export function WeekPlannerView({
         );
       }
     });
-  }, [blocks, rolloverPlan, showToast, userId, weekStart]);
+  }, [isDemoMode, onDemoBlocksChange, remoteBlocks, rolloverPlan, showToast, userId, weekStart]);
 
   const handleShiftWeek = (deltaWeeks: number) => {
     setWeekStart((prev) => shiftWeekStart(prev, deltaWeeks));
@@ -505,7 +588,7 @@ export function WeekPlannerView({
   ) => {
     const theme = getOption1BlockTheme(block.subject, block.blockType);
     const canCheck = block.blockType !== 'class';
-    const canStart = block.blockType === 'study' || block.blockType === 'paper';
+    const canStart = !block.completed && block.blockType !== 'class';
     const timeLabel = formatBlockTimeRange(block.startTime, block.durationMinutes);
     const isShortTimeline = variant === 'timeline' && block.durationMinutes <= 45;
 
@@ -517,6 +600,7 @@ export function WeekPlannerView({
         tabIndex={0}
         onClick={() => openEditModal(block)}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             openEditModal(block);
@@ -586,22 +670,23 @@ export function WeekPlannerView({
           </p>
         </div>
 
-        {/* Bottom row: Time range / duration + compact Start button */}
+        {/* Bottom row: Time range / duration + compact circular Play button */}
         {!isShortTimeline && (
           <div className="mt-1.5 flex items-center justify-between gap-1.5">
             <span className="truncate text-[10px] opacity-80 tabular-nums">{timeLabel}</span>
             {canStart && (
               <button
                 type="button"
-                aria-label={`Start ${block.title}`}
+                aria-label="Start"
+                title="Start"
+                data-testid={`wp-board-start-block-${block.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onStartBlock(block, e.currentTarget);
                 }}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-black/45 px-2 text-[10px] font-semibold text-white transition-colors hover:bg-white hover:text-[#0A0A0E]"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-black shadow-sm transition-colors duration-150 hover:bg-[#E4E4E7] active:scale-95"
               >
-                <Play className="h-2.5 w-2.5 fill-current" />
-                <span>Start</span>
+                <Play className="h-3 w-3 translate-x-[0.5px] fill-current" aria-hidden="true" />
               </button>
             )}
           </div>
