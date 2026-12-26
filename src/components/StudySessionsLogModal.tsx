@@ -135,7 +135,7 @@ export function StudySessionsLogModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4 py-6"
+      className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/80"
       role="dialog"
       aria-modal="true"
       aria-labelledby="study-sessions-log-title"
@@ -144,7 +144,7 @@ export function StudySessionsLogModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="obsidian-glass flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-white/14 !bg-[#101013] shadow-[0_32px_96px_-24px_rgba(0,0,0,0.95)]">
+      <div className="obsidian-glass flex max-h-[min(88dvh,100%)] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-white/14 !bg-[#101013] shadow-[0_32px_96px_-24px_rgba(0,0,0,0.95)]">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-4 sm:px-6">
           <div className="min-w-0">

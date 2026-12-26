@@ -14,7 +14,7 @@ export const SUBJECT_LIST: readonly {
 }[] = [
   { id: 'biology', name: 'Biology', shortCode: 'BIO', unitCount: 10 },
   { id: 'chemistry', name: 'Chemistry', shortCode: 'CHEM', unitCount: 14 },
-  { id: 'physics', name: 'Physics', shortCode: 'PHYS', unitCount: 11 },
+  { id: 'physics', name: 'Physics', shortCode: 'PHYS', unitCount: 12 },
 ] as const;
 
 export const SUBJECT_MAP: Record<
@@ -48,6 +48,10 @@ export function getUnitTitle(unit: SyllabusUnit, medium: TopicMedium): string {
   return medium === 'si' ? unit.title_si : unit.title_en;
 }
 
+export function getUnitCodeLabel(unit: Pick<SyllabusUnit, 'order' | 'codeLabel'>): string {
+  return unit.codeLabel ?? String(unit.order).padStart(2, '0');
+}
+
 function buildSubtopics(
   unitId: string,
   pairs: readonly (readonly [string, string])[],
@@ -61,9 +65,9 @@ function buildSubtopics(
 }
 
 /**
- * Exact 35 Official Sri Lanka G.C.E. A/L Bio Science Syllabus Units
+ * Official Sri Lanka G.C.E. A/L Bio Science Syllabus Units (36 total)
  * with finalized bilingual (Sinhala + English) subtopic checklists.
- * Biology (10) · Chemistry (14) · Physics (11)
+ * Biology (10) · Chemistry (14) · Physics (Practicals + 11 Units = 12)
  */
 export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
   // =========================================================================
@@ -430,8 +434,61 @@ export const SYLLABUS_UNITS: readonly SyllabusUnit[] = [
   },
 
   // =========================================================================
-  // PHYSICS (භෞතික විද්‍යාව) — 11 Units
+  // PHYSICS (භෞතික විද්‍යාව) — Practicals (42) + 11 Units
   // =========================================================================
+  {
+    id: 'physics-practicals',
+    subject: 'physics',
+    order: 0,
+    codeLabel: 'P',
+    title_si: 'ප්‍රායෝගික පරීක්ෂණ',
+    title_en: 'Practicals',
+    defaultStatus: 'Not Started',
+    subtopics: buildSubtopics('physics-practicals', [
+      ['වර්නියර් කැලිපරය', 'Vernier Callipers'],
+      ['මයික්‍රෝමීටර ඉස්කුරුප්පු ආමානය', 'Micrometer Screw Gauge'],
+      ['ගෝලමානය', 'Spherometer'],
+      ['චල අණ්වීක්ෂය', 'Travelling Microscope'],
+      ['බල සමාන්තරාස්‍ර නියමය', 'Parallelogram of Forces'],
+      ['ඝූර්ණ මූලධර්මය', 'Principle of Moments'],
+      ['U නළයෙන් සාපේක්ෂ ඝනත්වය', 'Relative Density using U-Tube'],
+      ['හෙයාර් උපකරණය', "Hare's Apparatus (Relative Density)"],
+      ['බර යෙදූ පරීක්ෂා නළය', 'Weighted Test Tube (Density of a Liquid)'],
+      ['සරල අවලම්බය', 'Simple Pendulum (finding g)'],
+      ['හෙලික්සීය දුන්න', 'Helical Spring'],
+      ['ධ්වනිමානය (1) — සංඛ්‍යාතය සෙවීම', 'Sonometer (finding frequency of a tuning fork)'],
+      ['ධ්වනිමානය (2) — තන්තුවේ දිග හා සංඛ්‍යාතය', 'Sonometer (verifying vibrating length relation)'],
+      ['අනුනාද නළය (1) — ශබ්දයේ වේගය', 'Resonance Tube (speed of sound)'],
+      ['අනුනාද නළය (2) — අන්ත ශෝධනය', 'Resonance Tube (end correction)'],
+      ['වීදුරුවල වර්තන අංකය (චල අණ්වීක්ෂයෙන්)', 'Refractive Index of Glass (Travelling Microscope)'],
+      ['ප්‍රිස්මයක අවම අපගමනය', 'Prism Minimum Deviation'],
+      ['අවධි කෝණ ක්‍රමය', 'Critical Angle Method (Refractive Index of a Prism)'],
+      ['වර්ණාවලිමානය (1) — ප්‍රිස්ම කෝණය', 'Spectrometer (prism angle)'],
+      ['වර්ණාවලිමානය (2) — වර්තන අංකය', 'Spectrometer (refractive index)'],
+      ['කාචවල නාභිය දුර', 'Focal Length of Lenses (Convex & Concave, No-Parallax)'],
+      ['ක්විල් නළය', 'Quill Tube (Atmospheric Pressure)'],
+      ['චාල්ස් නියමය', "Gas Volume and Temperature (Charles's Law)"],
+      ['පීඩන නියමය', 'Gas Pressure and Temperature (Pressure Law)'],
+      ['මිශ්‍රණ ක්‍රමයෙන් විශිෂ්ට තාප ධාරිතාව', 'Specific Heat Capacity of a Solid (Method of Mixtures)'],
+      ['සිසිලන ක්‍රමයෙන් විශිෂ්ට තාප ධාරිතාව', 'Specific Heat Capacity of a Liquid (Method of Cooling)'],
+      ['අයිස් විලයනයේ විශිෂ්ට ගුප්ත තාපය', 'Specific Latent Heat of Fusion of Ice'],
+      ['ජලයේ වාෂ්පීකරණ විශිෂ්ට ගුප්ත තාපය', 'Specific Latent Heat of Vaporisation of Water'],
+      ['සාපේක්ෂ ආර්ද්‍රතාව (ඔප දැමූ කැලරිමීටරය)', 'Relative Humidity (Polished Calorimeter)'],
+      ['සර්ල් ක්‍රමයෙන් තාප සන්නායකතාව', "Thermal Conductivity by Searle's Method"],
+      ['වියළි කෝෂයේ වි.ගා.බ. හා අභ්‍යන්තර ප්‍රතිරෝධය', 'E.M.F. & Internal Resistance of a Dry Cell'],
+      ['ප්‍රතිරෝධයේ උෂ්ණත්ව සංගුණකය (මීටර් සේතුව)', 'Temperature Coefficient of Resistance (Metre Bridge)'],
+      ['විභවමානය — වි.ගා.බ. සංසන්දනය', 'Potentiometer: Comparing E.M.F.s'],
+      ['විභවමානය — කෝෂයක අභ්‍යන්තර ප්‍රතිරෝධය', 'Potentiometer: Internal Resistance of a Cell'],
+      ['ඩයෝඩයේ I-V වක්‍රය', 'Diode I-V Characteristic Curve'],
+      ['ට්‍රාන්සිස්ටරයේ IB-IC වක්‍රය', 'Transistor IB-IC Transfer Characteristic'],
+      ['තාර්කික ද්වාර', 'Logic Gates (Truth Tables)'],
+      ['යං මාපාංකය', "Young's Modulus of a Steel Wire"],
+      ['දුස්ස්‍රාවිතාව (පොයිසේයිල් ක්‍රමය)', "Viscosity by Capillary Flow (Poiseuille's Method)"],
+      ['පෘෂ්ඨික ආතතිය (අණ්වීක්ෂ කදාව)', 'Surface Tension (Microscope Slide)'],
+      ['කේශික උද්ගමනය', 'Surface Tension by Capillary Rise'],
+      ['ජේගර් ක්‍රමය', "Surface Tension by Jaeger's Method"],
+    ]),
+  },
   {
     id: 'phys-01',
     subject: 'physics',

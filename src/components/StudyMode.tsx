@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type MutableRefObject,
+} from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Coffee,
@@ -19,7 +27,7 @@ import {
   MODAL_VARIANTS,
   TRANSITION_PANEL,
 } from '../lib/motion';
-import { SUBJECT_MAP, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
+import { SUBJECT_MAP, getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { ambientAudio } from '../lib/ambientAudio';
 import { formatTimerClock, getColomboDateKey } from '../lib/time';
 import type {
@@ -32,6 +40,20 @@ import type {
   SubjectId,
   TopicMedium,
 } from '../types/lockin';
+
+export interface StudyBackOverlayState {
+  exitPromptOpen: boolean;
+  quickLogOpen: boolean;
+  audioPopoverOpen: boolean;
+  elapsedWorkSeconds: number;
+}
+
+export type StudyBackCommand =
+  | 'close-study-exit-prompt'
+  | 'close-study-quick-log'
+  | 'close-study-audio-popover'
+  | 'prompt-study-exit'
+  | 'exit-study-discard';
 
 interface StudyModeProps {
   subject: SubjectId;
@@ -49,6 +71,8 @@ interface StudyModeProps {
   onQuickNote: (noteText: string, unitId: string | null) => void;
   onFinishSession: (session: StudySession | null, sourceEl: Element | null) => void;
   onExitDiscard: (sourceEl: Element | null) => void;
+  onBackStateChange?: (state: StudyBackOverlayState) => void;
+  backActionRef?: MutableRefObject<((cmd: StudyBackCommand) => void) | null>;
 }
 
 const PRESET_CONFIG: Record<
@@ -78,6 +102,8 @@ export function StudyMode({
   onQuickNote,
   onFinishSession,
   onExitDiscard,
+  onBackStateChange,
+  backActionRef,
 }: StudyModeProps) {
   const [unitId, setUnitId] = useState<string | null>(initialUnitId);
   const [preset, setPreset] = useState<StudyPresetId>('pomo50');
@@ -93,6 +119,7 @@ export function StudyMode({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [idleFaded, setIdleFaded] = useState(false);
   const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
+  const [closeAudioPopoverSignal, setCloseAudioPopoverSignal] = useState(0);
   const [sessionEndingSignal, setSessionEndingSignal] = useState(0);
 
   const [showQuickLog, setShowQuickLog] = useState(false);
@@ -410,12 +437,61 @@ export function StudyMode({
     }, 800);
   };
 
+  // Sync Study Mode overlay + elapsed state to centralized Android/browser back handler
+  useEffect(() => {
+    onBackStateChange?.({
+      exitPromptOpen: showExitPrompt,
+      quickLogOpen: showQuickLog,
+      audioPopoverOpen,
+      elapsedWorkSeconds,
+    });
+  }, [audioPopoverOpen, elapsedWorkSeconds, onBackStateChange, showExitPrompt, showQuickLog]);
+
+  useEffect(() => {
+    return () => {
+      onBackStateChange?.({
+        exitPromptOpen: false,
+        quickLogOpen: false,
+        audioPopoverOpen: false,
+        elapsedWorkSeconds: 0,
+      });
+    };
+  }, [onBackStateChange]);
+
+  useEffect(() => {
+    if (!backActionRef) return;
+    backActionRef.current = (cmd: StudyBackCommand) => {
+      switch (cmd) {
+        case 'close-study-exit-prompt':
+          setShowExitPrompt(false);
+          break;
+        case 'close-study-quick-log':
+          setShowQuickLog(false);
+          break;
+        case 'close-study-audio-popover':
+          setAudioPopoverOpen(false);
+          setCloseAudioPopoverSignal((n) => n + 1);
+          break;
+        case 'prompt-study-exit':
+          setShowExitPrompt(true);
+          break;
+        case 'exit-study-discard':
+          ambientAudio.stopAll();
+          onExitDiscard(null);
+          break;
+      }
+    };
+    return () => {
+      backActionRef.current = null;
+    };
+  }, [backActionRef, onExitDiscard]);
+
   const secondaryOpacity = idleFaded ? 'opacity-15 hover:opacity-100' : 'opacity-100';
 
   return (
     <div
       data-testid="study-mode-surface"
-      className="relative z-20 flex min-h-dvh w-full flex-col justify-between bg-[#050507]/95 px-5 py-6 sm:px-10 sm:py-8"
+      className="safe-study-shell relative z-20 flex min-h-dvh w-full flex-col justify-between bg-[#050507]/95"
     >
       {/* Top minimal chrome — auto-fades after 5s idle while running */}
       <div
@@ -440,7 +516,7 @@ export function StudyMode({
             <option value="">General {meta.name}</option>
             {units.map((u) => (
               <option key={u.id} value={u.id} className="bg-[#0A0A0C] text-white">
-                {String(u.order).padStart(2, '0')}. {getUnitTitle(u, topicMedium)}
+                {getUnitCodeLabel(u)}. {getUnitTitle(u, topicMedium)}
               </option>
             ))}
           </select>
@@ -637,6 +713,7 @@ export function StudyMode({
             isTimerRunning={isRunning && phase === 'work'}
             sessionEndingSignal={sessionEndingSignal}
             onPopoverOpenChange={setAudioPopoverOpen}
+            closePopoverSignal={closeAudioPopoverSignal}
           />
         </div>
 
@@ -674,7 +751,7 @@ export function StudyMode({
             animate="visible"
             exit="hidden"
             transition={TRANSITION_PANEL}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/84 p-4"
+            className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/84"
           >
             <motion.div
               key="study-exit-panel"

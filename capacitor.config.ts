@@ -15,6 +15,17 @@ interface LockInCapacitorConfig {
   android?: {
     backgroundColor?: string;
     allowMixedContent?: boolean;
+    adjustMarginsForEdgeToEdge?: 'auto' | 'force' | 'disable';
+  };
+  plugins?: {
+    StatusBar?: {
+      overlaysWebView?: boolean;
+      style?: 'DARK' | 'LIGHT' | 'DEFAULT';
+      backgroundColor?: string;
+    };
+    SystemBars?: {
+      insetsHandling?: 'css' | 'disable';
+    };
   };
 }
 
@@ -26,15 +37,26 @@ const config: LockInCapacitorConfig = {
   appId: 'com.lockin27.app',
   appName: 'LockIn 27',
   webDir: 'dist',
-  backgroundColor: '#0A0A0C',
+  backgroundColor: '#050507',
   server: {
     url: serverUrl,
     cleartext: false,
     androidScheme: 'https',
   },
   android: {
-    backgroundColor: '#0A0A0C',
+    backgroundColor: '#050507',
     allowMixedContent: false,
+    adjustMarginsForEdgeToEdge: 'auto',
+  },
+  plugins: {
+    StatusBar: {
+      overlaysWebView: false,
+      style: 'DARK',
+      backgroundColor: '#050507',
+    },
+    SystemBars: {
+      insetsHandling: 'css',
+    },
   },
 };
 

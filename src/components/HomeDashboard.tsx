@@ -151,7 +151,7 @@ export function HomeDashboard({
   };
 
   return (
-    <main className="relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-5 pb-14 pt-5 sm:px-8 sm:pt-6">
+    <main className="safe-page relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col">
       {/* Quiet top bar: LockIn 27 wordmark on left, single Settings gear on right */}
       <header className="flex items-center justify-between gap-4">
         <div className="flex items-baseline gap-3">

@@ -10,16 +10,20 @@ import {
 import { isSafePaperPackAssetPath, buildPaperPackStoragePrefix } from './paperPacks';
 import { DEFAULT_APP_SETTINGS, createEmptyStoreState } from './storage';
 import {
+  buildLiveWidgetPayloadFromStore,
   buildWidgetSummaryPayload,
+  computeStudyStreakDays,
   extractWidgetToken,
   formatWidgetHoursMinutes,
 } from './widgetSummary';
 import {
   ANDROID_HOME_WIDGET_LABEL,
+  DEFAULT_WIDGET_API_BASE_URL,
   WIDGET_TOKEN_SYNCED_USER_KEY,
   clearSyncedWidgetTokenUserId,
   ensureNativeWidgetTokenProvisioned,
   getSyncedWidgetTokenUserId,
+  resolveWidgetApiBaseUrl,
   type LockInWidgetConfig,
   type StorageLike,
 } from './widgetBridge';
@@ -72,8 +76,13 @@ test('buildWidgetSummaryPayload computes exact Asia/Colombo today breakdown and 
 
   // 2026-12-25 to 2027-08-03 is 221 days (ignores legacy 2027-08-09 input)
   assert.equal(payload.daysLeft, 221);
+  assert.equal(payload.todayDateKey, '2026-12-25');
   assert.equal(payload.todayTotalMinutes, 135);
   assert.equal(payload.todayTotalFormatted, '2h 15m');
+  assert.equal(payload.monthTotalMinutes, 255);
+  assert.equal(payload.monthTotalFormatted, '4h 15m');
+  assert.equal(payload.streakDays, 2);
+  assert.equal(payload.totalUnits, 36);
   assert.equal(payload.nextTodo, 'Revise Chemistry Unit 08');
   assert.deepEqual(payload.subjects, [
     { code: 'BIO', minutes: 60, formatted: '1h 0m', color: '#FFFFFF' },
@@ -81,6 +90,91 @@ test('buildWidgetSummaryPayload computes exact Asia/Colombo today breakdown and 
     { code: 'PHYS', minutes: 30, formatted: '0h 30m', color: '#52525B' },
   ]);
   assert.equal(formatWidgetHoursMinutes(0), '0h 0m');
+});
+
+test('buildLiveWidgetPayloadFromStore aggregates Study Mode, MCQ Mode, manual sessions, coverage, and streak', () => {
+  const store = createEmptyStoreState();
+  const now = new Date('2026-12-25T10:00:00.000Z'); // 2026-12-25 15:30 Colombo
+  store.study_sessions = [
+    {
+      id: 's1',
+      subject: 'biology',
+      unitId: null,
+      preset: 'pomo50',
+      intention: 'Cell Bio',
+      durationSeconds: 3000,
+      startedAt: '2026-12-25T08:00:00.000Z',
+      endedAt: '2026-12-25T08:50:00.000Z',
+      dateKey: '2026-12-25',
+      source: 'study',
+    },
+    {
+      id: 's2',
+      subject: 'physics',
+      unitId: null,
+      preset: 'mcq2h',
+      intention: 'Physics 2023 Paper I',
+      durationSeconds: 3600,
+      startedAt: '2026-12-25T06:00:00.000Z',
+      endedAt: '2026-12-25T07:00:00.000Z',
+      dateKey: '2026-12-25',
+      source: 'mcq',
+    },
+    {
+      id: 's3',
+      subject: 'chemistry',
+      unitId: null,
+      preset: 'stopwatch',
+      intention: 'Past paper revision',
+      durationSeconds: 1800,
+      startedAt: '2026-12-24T10:00:00.000Z',
+      endedAt: '2026-12-24T10:30:00.000Z',
+      dateKey: '2026-12-24',
+      source: 'manual',
+    },
+  ];
+  store.unit_statuses = {
+    'bio-01': {
+      unitId: 'bio-01',
+      status: 'Covered',
+      notes: '',
+      updatedAt: '2026-12-25T08:00:00.000Z',
+    },
+  };
+  store.todos = [
+    {
+      id: 'td-1',
+      text: 'Finish Physics 2023 Wiwarana',
+      completed: false,
+      createdAt: '2026-12-25T08:00:00.000Z',
+      completedAt: null,
+    },
+  ];
+
+  const payload = buildLiveWidgetPayloadFromStore(store, now);
+  assert.equal(payload.daysLeft, 221);
+  assert.equal(payload.todayTotalMinutes, 110);
+  assert.equal(payload.monthTotalMinutes, 140);
+  assert.equal(payload.streakDays, 2);
+  assert.equal(payload.coveredUnits, 1);
+  assert.equal(payload.coveragePercent, 3); // 1 / 36 ~= 3%
+  assert.equal(payload.nextTodo, 'Finish Physics 2023 Wiwarana');
+
+  // Streak preserved when yesterday was active even before today's first session
+  assert.equal(
+    computeStudyStreakDays(new Set(['2026-12-24', '2026-12-23', '2026-12-22']), '2026-12-25'),
+    3,
+  );
+  assert.equal(computeStudyStreakDays(new Set(['2026-12-22']), '2026-12-25'), 0);
+});
+
+test('resolveWidgetApiBaseUrl falls back to https://lockin27.vercel.app for localhost, capacitor://, or insecure origins', () => {
+  assert.equal(resolveWidgetApiBaseUrl('https://lockin27.vercel.app/'), 'https://lockin27.vercel.app');
+  assert.equal(resolveWidgetApiBaseUrl('https://custom.lockin.app/'), 'https://custom.lockin.app');
+  assert.equal(resolveWidgetApiBaseUrl('https://localhost'), DEFAULT_WIDGET_API_BASE_URL);
+  assert.equal(resolveWidgetApiBaseUrl('http://localhost:3000'), DEFAULT_WIDGET_API_BASE_URL);
+  assert.equal(resolveWidgetApiBaseUrl('capacitor://localhost'), DEFAULT_WIDGET_API_BASE_URL);
+  assert.equal(resolveWidgetApiBaseUrl(''), DEFAULT_WIDGET_API_BASE_URL);
 });
 
 test('isSafePaperPackAssetPath and buildPaperPackStoragePrefix enforce safe image storage keys', () => {

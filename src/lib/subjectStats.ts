@@ -12,6 +12,7 @@ import type {
 export interface UnitStudyBar {
   unitId: string;
   order: number;
+  codeLabel?: string;
   labelEn: string;
   labelSi: string;
   minutes: number;
@@ -66,6 +67,7 @@ export function buildStudyTimeByUnit(
   const rows: UnitStudyBar[] = units.map((u) => ({
     unitId: u.id,
     order: u.order,
+    codeLabel: u.codeLabel,
     labelEn: u.title_en,
     labelSi: u.title_si,
     minutes: Math.round(byUnit.get(u.id) ?? 0),

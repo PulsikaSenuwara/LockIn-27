@@ -14,8 +14,10 @@ import {
   ensureNativeWidgetTokenProvisioned,
   getSyncedWidgetTokenUserId,
   isNativeCapacitorPlatform,
+  pushNativeWidgetSummary,
   widgetBridge,
 } from '../lib/widgetBridge';
+import type { WidgetSummaryResponse } from '../lib/widgetSummary';
 
 import {
   extractUserDisplayName,
@@ -78,6 +80,7 @@ export interface UseSupabaseAuthResult {
 
 export function useSupabaseAuth(
   onUserSignedIn?: (userId: string) => Promise<void> | void,
+  getLiveWidgetSummary?: () => WidgetSummaryResponse,
 ): UseSupabaseAuthResult {
   const configured = isSupabaseConfigured();
   const isNativeWidgetHost = isNativeCapacitorPlatform();
@@ -94,10 +97,24 @@ export function useSupabaseAuth(
   const provisioningUserIdRef = useRef<string | null>(null);
   const onSignedInRef = useRef(onUserSignedIn);
   onSignedInRef.current = onUserSignedIn;
+  const getLiveWidgetSummaryRef = useRef(getLiveWidgetSummary);
+  getLiveWidgetSummaryRef.current = getLiveWidgetSummary;
+
+  const pushCurrentSummaryNow = useCallback(async (): Promise<boolean> => {
+    if (!isNativeWidgetHost || !getLiveWidgetSummaryRef.current) return false;
+    try {
+      return await pushNativeWidgetSummary(getLiveWidgetSummaryRef.current());
+    } catch {
+      return false;
+    }
+  }, [isNativeWidgetHost]);
 
   const provisionNativeWidgetSilently = useCallback(
     async (userId: string): Promise<boolean> => {
       if (!isNativeWidgetHost || !userId) return false;
+      // Push live summary immediately so the widget never waits on a remote fetch
+      void pushCurrentSummaryNow();
+
       if (getSyncedWidgetTokenUserId() === userId) {
         setWidgetConnected(true);
         return true;
@@ -124,7 +141,7 @@ export function useSupabaseAuth(
         setWidgetSyncing(false);
       }
     },
-    [isNativeWidgetHost],
+    [isNativeWidgetHost, pushCurrentSummaryNow],
   );
 
   const hydrateUserMeta = useCallback(
@@ -330,8 +347,10 @@ export function useSupabaseAuth(
 
   const refreshAndroidWidget = useCallback(async (): Promise<boolean> => {
     if (!isNativeWidgetHost) return false;
-    return widgetBridge.refreshWidget();
-  }, [isNativeWidgetHost]);
+    const pushed = await pushCurrentSummaryNow();
+    const refreshed = await widgetBridge.refreshWidget();
+    return pushed || refreshed;
+  }, [isNativeWidgetHost, pushCurrentSummaryNow]);
 
   const resetAndroidWidgetToken = useCallback(async (): Promise<boolean> => {
     if (!isNativeWidgetHost || !user) return false;
@@ -350,6 +369,7 @@ export function useSupabaseAuth(
         userId: user.id,
         createToken: createUserWidgetToken,
       });
+      await pushCurrentSummaryNow();
       const connected = result.status === 'provisioned';
       setWidgetConnected(connected);
       return connected;
@@ -358,7 +378,7 @@ export function useSupabaseAuth(
     } finally {
       setWidgetSyncing(false);
     }
-  }, [isNativeWidgetHost, user]);
+  }, [isNativeWidgetHost, pushCurrentSummaryNow, user]);
 
   // When signed in, strictly reflect auth user_metadata (never leak an offline name into an older account).
   const displayName = user ? user.displayName : localDisplayName;

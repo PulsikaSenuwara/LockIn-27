@@ -6,31 +6,61 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONObject
 
 /**
- * Lightweight Capacitor bridge plugin that stores apiBaseUrl + widgetToken in
- * Android SharedPreferences and triggers an immediate home screen widget refresh.
+ * Lightweight Capacitor bridge plugin that stores apiBaseUrl, widgetToken, and live
+ * summary JSON in Android SharedPreferences and triggers immediate Home Screen Widget updates.
  */
 @CapacitorPlugin(name = "LockInWidgetBridge")
 class LockInWidgetBridgePlugin : Plugin() {
 
     @PluginMethod
     fun saveConfig(call: PluginCall) {
-        val apiBaseUrl = call.getString("apiBaseUrl")?.trim()?.trimEnd('/')
+        val rawApiBaseUrl = call.getString("apiBaseUrl")?.trim()?.trimEnd('/')
         val token = call.getString("token")?.trim()
 
-        if (apiBaseUrl.isNullOrEmpty() || token.isNullOrEmpty()) {
-            call.reject("apiBaseUrl and token are required.")
+        if (token.isNullOrEmpty()) {
+            call.reject("token is required.")
+            return
+        }
+
+        val resolvedBaseUrl = LockInWidgetProvider.resolveApiBaseUrl(rawApiBaseUrl)
+
+        val prefs = context.getSharedPreferences(LockInWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(LockInWidgetProvider.KEY_API_BASE_URL, resolvedBaseUrl)
+            .putString(LockInWidgetProvider.KEY_WIDGET_TOKEN, token)
+            .apply()
+
+        LockInWidgetProvider.triggerImmediateRefresh(context)
+
+        val result = JSObject()
+        result.put("saved", true)
+        call.resolve(result)
+    }
+
+    @PluginMethod
+    fun saveSummary(call: PluginCall) {
+        val summaryJson = call.getString("summaryJson")?.trim()
+        if (summaryJson.isNullOrEmpty()) {
+            call.reject("summaryJson is required.")
+            return
+        }
+
+        val parsed = runCatching { JSONObject(summaryJson) }.getOrNull()
+        if (parsed == null) {
+            call.reject("summaryJson must be valid JSON.")
             return
         }
 
         val prefs = context.getSharedPreferences(LockInWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString(LockInWidgetProvider.KEY_API_BASE_URL, apiBaseUrl)
-            .putString(LockInWidgetProvider.KEY_WIDGET_TOKEN, token)
+            .putString(LockInWidgetProvider.KEY_CACHED_JSON, summaryJson)
+            .putLong(LockInWidgetProvider.KEY_LAST_LOCAL_PUSH_MS, System.currentTimeMillis())
             .apply()
 
-        LockInWidgetProvider.triggerImmediateRefresh(context)
+        LockInWidgetProvider.applyLocalSummaryAndRefresh(context)
 
         val result = JSObject()
         result.put("saved", true)
@@ -43,6 +73,7 @@ class LockInWidgetBridgePlugin : Plugin() {
         prefs.edit()
             .remove(LockInWidgetProvider.KEY_WIDGET_TOKEN)
             .remove(LockInWidgetProvider.KEY_CACHED_JSON)
+            .remove(LockInWidgetProvider.KEY_LAST_LOCAL_PUSH_MS)
             .apply()
 
         LockInWidgetProvider.triggerImmediateRefresh(context)
@@ -54,6 +85,11 @@ class LockInWidgetBridgePlugin : Plugin() {
 
     @PluginMethod
     fun refreshWidget(call: PluginCall) {
+        val prefs = context.getSharedPreferences(LockInWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove(LockInWidgetProvider.KEY_LAST_LOCAL_PUSH_MS)
+            .apply()
+
         LockInWidgetProvider.triggerImmediateRefresh(context)
 
         val result = JSObject()

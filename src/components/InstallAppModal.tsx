@@ -68,7 +68,7 @@ export function InstallAppModal({
           animate="animate"
           exit="exit"
           transition={TRANSITION_PANEL}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/82 p-4"
+          className="safe-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/82"
           onClick={onClose}
           role="dialog"
           aria-modal="true"
@@ -82,7 +82,7 @@ export function InstallAppModal({
             exit="exit"
             transition={TRANSITION_PANEL}
             onClick={(e) => e.stopPropagation()}
-            className="obsidian-glass w-full max-w-[440px] rounded-3xl !bg-[#111115] p-6 text-white shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.14)]"
+            className="obsidian-glass max-h-full w-full max-w-[440px] overflow-y-auto rounded-3xl !bg-[#111115] p-6 text-white shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.14)]"
           >
             {/* Header */}
             <div className="flex items-start justify-between gap-4">

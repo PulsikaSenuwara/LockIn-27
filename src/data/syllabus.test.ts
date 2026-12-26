@@ -3,16 +3,40 @@ import assert from 'node:assert/strict';
 import {
   SYLLABUS_UNITS,
   cycleUnitStatus,
+  getUnitCodeLabel,
   getUnitTitle,
   getUnitsBySubject,
   normalizeUnitStatus,
 } from './syllabus';
 
-test('SYLLABUS_UNITS contains exactly 35 verbatim Sri Lanka A/L Bio Science units', () => {
-  assert.equal(SYLLABUS_UNITS.length, 35);
-  assert.equal(getUnitsBySubject('biology').length, 10);
-  assert.equal(getUnitsBySubject('chemistry').length, 14);
-  assert.equal(getUnitsBySubject('physics').length, 11);
+test('SYLLABUS_UNITS contains 36 units (Bio 10, Chem 14, Physics Practicals + Units 01-11)', () => {
+  assert.equal(SYLLABUS_UNITS.length, 36);
+  const bioUnits = getUnitsBySubject('biology');
+  const chemUnits = getUnitsBySubject('chemistry');
+  const physUnits = getUnitsBySubject('physics');
+
+  assert.equal(bioUnits.length, 10);
+  assert.equal(chemUnits.length, 14);
+  assert.equal(physUnits.length, 12);
+
+  // Practicals appears ONLY in Physics, placed directly before Unit 01
+  assert.equal(bioUnits.some((u) => u.id === 'physics-practicals'), false);
+  assert.equal(chemUnits.some((u) => u.id === 'physics-practicals'), false);
+  assert.equal(physUnits[0].id, 'physics-practicals');
+  assert.equal(physUnits[0].title_si, 'ප්‍රායෝගික පරීක්ෂණ');
+  assert.equal(physUnits[0].title_en, 'Practicals');
+  assert.equal(getUnitCodeLabel(physUnits[0]), 'P');
+  assert.equal(physUnits[0].subtopics.length, 42);
+  assert.equal(physUnits[0].subtopics[0].title_si, 'වර්නියර් කැලිපරය');
+  assert.equal(physUnits[0].subtopics[0].title_en, 'Vernier Callipers');
+  assert.equal(physUnits[0].subtopics[41].title_si, 'ජේගර් ක්‍රමය');
+  assert.equal(physUnits[0].subtopics[41].title_en, "Surface Tension by Jaeger's Method");
+
+  // Existing Physics Units 01-11 stay intact and numbered 01-11
+  assert.equal(physUnits[1].id, 'phys-01');
+  assert.equal(getUnitCodeLabel(physUnits[1]), '01');
+  assert.equal(physUnits[11].id, 'phys-11');
+  assert.equal(getUnitCodeLabel(physUnits[11]), '11');
 
   // Spot check verbatim bilingual pairs
   const bio5 = SYLLABUS_UNITS.find((u) => u.id === 'bio-05');

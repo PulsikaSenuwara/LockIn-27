@@ -18,6 +18,7 @@ import { SPRING_UI } from '../lib/motion';
 import {
   SUBJECT_MAP,
   cycleUnitStatus,
+  getUnitCodeLabel,
   getUnitTitle,
   getUnitsBySubject,
   normalizeUnitStatus,
@@ -183,7 +184,7 @@ export function SubjectView({
   );
 
   return (
-    <main className="relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-5 pb-16 pt-6 sm:px-8 sm:pt-8">
+    <main className="safe-page-lg relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col">
       {/* Minimal monochrome top header: <- Dashboard on left, tiny Settings gear on right */}
       <header className="flex items-center justify-between gap-4">
         <button
@@ -375,7 +376,7 @@ export function SubjectView({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left transition-colors duration-[180ms] hover:text-white sm:gap-4"
                       >
                         <span className="w-5 shrink-0 font-mono text-xs font-medium text-[#52525B] tabular-nums sm:w-6">
-                          {String(unit.order).padStart(2, '0')}
+                          {getUnitCodeLabel(unit)}
                         </span>
                         <span
                           className={`min-w-0 flex-1 break-words text-sm font-medium text-white sm:text-[15px] ${
@@ -444,7 +445,11 @@ export function SubjectView({
                         {hasSubtopics && (
                           <div
                             data-testid={`unit-subtopics-list-${unit.id}`}
-                            className="mt-3 divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.08] bg-[#0A0A0C]/45"
+                            className={`mt-3 divide-y divide-white/[0.06] overflow-x-hidden rounded-xl border border-white/[0.08] bg-[#0A0A0C]/45 ${
+                              unit.subtopics.length > 12
+                                ? 'max-h-[420px] overflow-y-auto overscroll-contain'
+                                : 'overflow-hidden'
+                            }`}
                           >
                             {unit.subtopics.map((subtopic) => {
                               const checked = Boolean(subtopicStats.progressMap[subtopic.id]);

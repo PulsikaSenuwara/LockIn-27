@@ -129,7 +129,7 @@ export function AuthScreen({ auth, onContinueOffline, onAuthSuccess }: AuthScree
     <main
       aria-label="LockIn 27 Authentication"
       data-testid="auth-screen"
-      className="relative z-20 flex min-h-dvh w-full flex-col items-center justify-center px-4 py-10 sm:px-6"
+      className="safe-auth-shell relative z-20 flex min-h-dvh w-full flex-col items-center justify-center"
     >
       <motion.section
         variants={MODAL_VARIANTS}

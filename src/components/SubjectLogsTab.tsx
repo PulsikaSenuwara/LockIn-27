@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { Check, ExternalLink, Link2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { SPRING_UI } from '../lib/motion';
 import { ERROR_TAGS } from '../lib/paperPacks';
-import { SUBJECT_MAP, getUnitById, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
+import { SUBJECT_MAP, getUnitById, getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { getColomboDateKey } from '../lib/time';
 import type {
   ErrorTag,
@@ -491,7 +491,7 @@ export function SubjectLogsTab({
                   <option value="">All units</option>
                   {units.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {String(u.order).padStart(2, '0')}. {getUnitTitle(u, topicMedium)}
+                      {getUnitCodeLabel(u)}. {getUnitTitle(u, topicMedium)}
                     </option>
                   ))}
                 </select>
@@ -553,7 +553,7 @@ export function SubjectLogsTab({
                 <option value="all">All Units</option>
                 {units.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {String(u.order).padStart(2, '0')}. {getUnitTitle(u, topicMedium)}
+                    {getUnitCodeLabel(u)}. {getUnitTitle(u, topicMedium)}
                   </option>
                 ))}
               </select>
@@ -679,7 +679,7 @@ export function SubjectLogsTab({
             <option value="">General {meta.name}</option>
             {units.map((u) => (
               <option key={u.id} value={u.id}>
-                {String(u.order).padStart(2, '0')}. {getUnitTitle(u, topicMedium)}
+                {getUnitCodeLabel(u)}. {getUnitTitle(u, topicMedium)}
               </option>
             ))}
           </select>

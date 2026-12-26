@@ -47,6 +47,20 @@ import type {
   PaperPack,
 } from '../types/lockin';
 
+import type { MutableRefObject } from 'react';
+
+export interface McqBackOverlayState {
+  submitSheetOpen: boolean;
+  jumpGridOpen: boolean;
+  wiwaranaOpen: boolean;
+}
+
+export type McqBackCommand =
+  | 'close-mcq-submit-sheet'
+  | 'close-mcq-jump-grid'
+  | 'close-mcq-wiwarana'
+  | 'exit-mcq';
+
 interface PastPaperMcqModeProps {
   pack: PaperPack;
   userId?: string | null;
@@ -57,6 +71,8 @@ interface PastPaperMcqModeProps {
   onCompleteAttempt: (attempt: PaperAttempt, startedAtIso: string) => void;
   onExit: (sourceEl: Element | null) => void;
   onOverlayChange?: (open: boolean) => void;
+  onBackStateChange?: (state: McqBackOverlayState) => void;
+  backActionRef?: MutableRefObject<((cmd: McqBackCommand) => void) | null>;
 }
 
 const MCQ_TIMER_SECONDS = 2 * 60 * 60; // Standard 2-hour G.C.E. A/L Paper I timer
@@ -71,6 +87,8 @@ export function PastPaperMcqMode({
   onCompleteAttempt,
   onExit,
   onOverlayChange,
+  onBackStateChange,
+  backActionRef,
 }: PastPaperMcqModeProps) {
   const meta = SUBJECT_MAP[pack.subject];
   /** STRICT PHYSICS-ONLY GATE — never true for Biology or Chemistry */
@@ -142,14 +160,26 @@ export function PastPaperMcqMode({
     };
   }, []);
 
-  // Notify parent when any drawer/popover overlay is open
+  // Notify parent when any drawer/popover overlay is open (both for backdrop pause & back navigation)
   useEffect(() => {
     if (!jumpGridOpen) {
       setConfirmRestartOpen(false);
     }
     onOverlayChange?.(jumpGridOpen || submitSheetOpen);
-    return () => onOverlayChange?.(false);
-  }, [jumpGridOpen, onOverlayChange, submitSheetOpen]);
+    onBackStateChange?.({
+      submitSheetOpen: submitSheetOpen && mode === 'taking',
+      jumpGridOpen,
+      wiwaranaOpen: allowWiwarana && wiwaranaOpen,
+    });
+    return () => {
+      onOverlayChange?.(false);
+      onBackStateChange?.({
+        submitSheetOpen: false,
+        jumpGridOpen: false,
+        wiwaranaOpen: false,
+      });
+    };
+  }, [allowWiwarana, jumpGridOpen, mode, onBackStateChange, onOverlayChange, submitSheetOpen, wiwaranaOpen]);
 
   // Displayed 1-based question numbers (1..N in taking mode, filtered list in review mode)
   const displayedQuestionNumbers = useMemo(() => {
@@ -340,6 +370,32 @@ export function PastPaperMcqMode({
     };
   }, [persistCurrentDraft]);
 
+  // Register centralized Android/browser back handler for MCQ Mode overlays & safe draft-preserving exit
+  useEffect(() => {
+    if (!backActionRef) return;
+    backActionRef.current = (cmd: McqBackCommand) => {
+      switch (cmd) {
+        case 'close-mcq-submit-sheet':
+          setSubmitSheetOpen(false);
+          break;
+        case 'close-mcq-jump-grid':
+          setConfirmRestartOpen(false);
+          setJumpGridOpen(false);
+          break;
+        case 'close-mcq-wiwarana':
+          setWiwaranaOpen(false);
+          break;
+        case 'exit-mcq':
+          persistCurrentDraft();
+          onExit(null);
+          break;
+      }
+    };
+    return () => {
+      backActionRef.current = null;
+    };
+  }, [backActionRef, onExit, persistCurrentDraft]);
+
   const handleSelectOption = useCallback(
     (option: McqOptionNumber) => {
       if (mode !== 'taking') return;
@@ -526,10 +582,13 @@ export function PastPaperMcqMode({
       data-testid="past-paper-mcq-mode"
       data-subject={pack.subject}
       data-mode={mode}
-      className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-[#050507] text-white"
+      className="mcq-portal-root"
     >
-      {/* Row 1 — Top Fullscreen Chrome (shrink-0, NO Wiwarana button here) */}
-      <header className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.12] bg-[#08080B] px-3 py-2.5 sm:px-5">
+      {/* Row 1 — Top Fullscreen Chrome (flex-shrink: 0, NO Wiwarana button here, safe-area top inset) */}
+      <header
+        data-testid="mcq-top-bar"
+        className="safe-mcq-header flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.12] bg-[#08080B]"
+      >
         <div className="flex min-w-0 items-center gap-2 sm:gap-3.5">
           <button
             type="button"
@@ -695,9 +754,9 @@ export function PastPaperMcqMode({
       <main
         ref={stageScrollRef}
         data-testid="mcq-scrollable-stage"
-        className="relative z-10 min-h-0 flex-1 overflow-y-auto px-4 py-6"
+        className="mcq-middle-stage px-4 py-6"
       >
-        <div className="mx-auto flex w-full max-w-4xl flex-col items-center gap-4">
+        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-col items-center gap-4">
             {displayedQuestionNumbers.length === 0 ? (
               <div className="my-16 rounded-2xl border border-white/10 bg-white/[0.02] px-6 py-10 text-center">
                 <p className="text-sm font-medium text-white">
@@ -912,7 +971,7 @@ export function PastPaperMcqMode({
       {jumpGridOpen && (
         <div
           data-testid="mcq-jump-grid-popover"
-          className="fixed right-3 top-14 z-[55] w-[min(92vw,340px)] rounded-2xl border border-white/16 bg-[#0C0C10] p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)] sm:right-5"
+          className="safe-mcq-jump-popover fixed z-30 w-[min(92vw,340px)] rounded-2xl border border-white/16 bg-[#0C0C10] p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)]"
         >
             <div className="flex items-center justify-between gap-2 pb-3">
               <span className="text-xs font-semibold text-white">
@@ -1043,10 +1102,10 @@ export function PastPaperMcqMode({
         </div>
       )}
 
-      {/* Row 3 — ALWAYS-VISIBLE Bottom Monochrome Answer & Control Bar (unconditional, shrink-0) */}
+      {/* Row 3 — ALWAYS-VISIBLE Bottom Monochrome Answer & Control Bar (unconditional, flex-shrink: 0, z-index: 10, safe-area bottom inset) */}
       <footer
         data-testid="mcq-bottom-bar"
-        className="relative z-20 w-full shrink-0 border-t border-white/15 bg-[#0a0a0d] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        className="safe-mcq-footer"
       >
         <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2.5 sm:gap-3">
           {/* Tactile Monochrome 1–5 Option Pills + Flag */}
@@ -1181,7 +1240,7 @@ export function PastPaperMcqMode({
           role="dialog"
           aria-modal="true"
           aria-label="Submit Past Paper"
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 px-4"
+          className="safe-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/80"
         >
           <div className="obsidian-glass w-full max-w-md rounded-[26px] p-6">
             <div className="flex items-start justify-between gap-3">

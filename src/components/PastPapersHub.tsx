@@ -44,7 +44,7 @@ export function PastPapersHub({
   const allowWiwarana = isWiwaranaAllowedForSubject(subject);
 
   return (
-    <main className="relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-5 pb-16 pt-6 sm:px-8 sm:pt-8">
+    <main className="safe-page-lg relative z-10 mx-auto flex min-h-dvh w-full max-w-5xl flex-col">
       <header className="flex items-center justify-between gap-4">
         <button
           type="button"

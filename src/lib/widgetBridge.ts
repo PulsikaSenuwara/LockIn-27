@@ -1,7 +1,9 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { WidgetSummaryResponse } from './widgetSummary';
 
 export const WIDGET_TOKEN_SYNCED_USER_KEY = 'lockin_widget_token_synced_for_user';
 export const ANDROID_HOME_WIDGET_LABEL = 'Android Home Widget';
+export const DEFAULT_WIDGET_API_BASE_URL = 'https://lockin27.vercel.app';
 
 export interface LockInWidgetConfig {
   apiBaseUrl: string;
@@ -10,6 +12,7 @@ export interface LockInWidgetConfig {
 
 interface LockInWidgetBridgePlugin {
   saveConfig(options: LockInWidgetConfig): Promise<{ saved: boolean }>;
+  saveSummary(options: { summaryJson: string }): Promise<{ saved: boolean }>;
   clearConfig(): Promise<{ cleared: boolean }>;
   refreshWidget(): Promise<{ refreshed: boolean }>;
 }
@@ -38,15 +41,42 @@ export function isCapacitorAndroid(): boolean {
   }
 }
 
+function isUsableRemoteWidgetOrigin(candidate: string): boolean {
+  if (!/^https:\/\//i.test(candidate)) return false;
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the production HTTPS API base URL for native Android widget background fetches.
+ * Never returns localhost / capacitor:// origins (which always fail from Android AppWidgetProvider).
+ */
 export function resolveWidgetApiBaseUrl(overrideUrl?: string): string {
-  const candidate = (overrideUrl ?? '').trim();
-  if (candidate && /^https?:\/\//i.test(candidate)) {
-    return candidate.replace(/\/+$/, '');
+  const candidate = (overrideUrl ?? '').trim().replace(/\/+$/, '');
+  if (candidate && isUsableRemoteWidgetOrigin(candidate)) {
+    return candidate;
   }
   if (typeof window !== 'undefined' && window.location?.origin) {
-    return window.location.origin.replace(/\/+$/, '');
+    const origin = window.location.origin.trim().replace(/\/+$/, '');
+    if (isUsableRemoteWidgetOrigin(origin)) {
+      return origin;
+    }
   }
-  return '';
+  return DEFAULT_WIDGET_API_BASE_URL;
 }
 
 function resolveStorage(customStorage?: StorageLike | null): StorageLike | null {
@@ -113,6 +143,27 @@ export const widgetBridge = {
     }
   },
 
+  /**
+   * Pushes a live locally-computed summary JSON straight into Android SharedPreferences
+   * and triggers an immediate home screen widget redraw (no network required).
+   */
+  async saveSummary(summary: WidgetSummaryResponse): Promise<boolean> {
+    if (!isNativeCapacitorPlatform()) return false;
+    try {
+      const summaryJson = JSON.stringify(summary);
+      await LockInWidgetBridge.saveSummary({ summaryJson });
+      return true;
+    } catch {
+      // Fallback for older APKs that do not yet expose saveSummary
+      try {
+        await LockInWidgetBridge.refreshWidget();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  },
+
   async clearConfig(): Promise<boolean> {
     if (!isNativeCapacitorPlatform()) return false;
     try {
@@ -148,6 +199,16 @@ export async function syncNativeWidgetConfig(
     apiBaseUrl: resolveWidgetApiBaseUrl(apiBaseUrl),
     token,
   });
+}
+
+/**
+ * Safe no-op on normal web browsers.
+ * Pushes live study summary JSON directly into Android SharedPreferences + triggers immediate refresh.
+ */
+export async function pushNativeWidgetSummary(
+  summary: WidgetSummaryResponse,
+): Promise<boolean> {
+  return widgetBridge.saveSummary(summary);
 }
 
 /**

@@ -58,6 +58,7 @@ interface StudyAudioPillProps {
   isTimerRunning: boolean;
   sessionEndingSignal: number;
   onPopoverOpenChange?: (open: boolean) => void;
+  closePopoverSignal?: number;
 }
 
 export function StudyAudioPill({
@@ -76,6 +77,7 @@ export function StudyAudioPill({
   isTimerRunning,
   sessionEndingSignal,
   onPopoverOpenChange,
+  closePopoverSignal = 0,
 }: StudyAudioPillProps) {
   const isSpotifyConnected = spotifyTier === 'premium' || spotifyTier === 'free';
   const isPremium = spotifyTier === 'premium';
@@ -119,6 +121,13 @@ export function StudyAudioPill({
   useEffect(() => {
     onPopoverOpenChange?.(activePopover !== null);
   }, [activePopover, onPopoverOpenChange]);
+
+  // Close popover when parent handles an Android/browser back press
+  useEffect(() => {
+    if (closePopoverSignal > 0) {
+      setActivePopover(null);
+    }
+  }, [closePopoverSignal]);
 
   // Cleanup all transient timers & deep link fallback listeners on unmount
   useEffect(() => {

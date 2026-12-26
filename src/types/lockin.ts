@@ -72,6 +72,8 @@ export interface SyllabusUnit {
   id: string;
   subject: SubjectId;
   order: number;
+  /** Optional custom short code badge (e.g. 'P' for Physics Practicals); defaults to 2-digit padded order */
+  codeLabel?: string;
   title_si: string;
   title_en: string;
   defaultStatus: UnitStatus;

@@ -11,7 +11,7 @@ import {
 import type { UnitProgressRecord } from '../types/lockin';
 
 describe('Syllabus Subtopics Seed & Coverage Logic', () => {
-  it('seeds exact finalized bilingual subtopic counts across all 35 Biology, Chemistry, and Physics units', () => {
+  it('seeds exact finalized bilingual subtopic counts across all 36 Biology, Chemistry, and Physics units (including 42 Physics practicals)', () => {
     const expectedCounts: Record<string, number> = {
       'bio-01': 0,
       'bio-02': 11,
@@ -37,6 +37,7 @@ describe('Syllabus Subtopics Seed & Coverage Logic', () => {
       'chem-12': 3,
       'chem-13': 3,
       'chem-14': 3,
+      'physics-practicals': 42,
       'phys-01': 4,
       'phys-02': 6,
       'phys-03': 7,
@@ -157,6 +158,37 @@ describe('Syllabus Subtopics Seed & Coverage Logic', () => {
     assert.equal(partial.coveredSubtopics, 5);
     // (1 + 5/11) / 10 = 14.54% -> 15%
     assert.equal(partial.percent, 15);
+  });
+
+  it('auto-syncs and tracks coverage across all 42 Physics practicals', () => {
+    const practicals = getUnitById('physics-practicals')!;
+    assert.equal(practicals.subtopics.length, 42);
+
+    // Checking 1 practical -> Revising
+    const p1 = computeSubtopicTogglePatch(practicals, undefined, practicals.subtopics[0].id);
+    assert.equal(p1.status, 'Revising');
+    assert.equal(Object.keys(p1.subtopicProgress).length, 1);
+
+    // Manually cycling to Covered -> checks all 42 practicals
+    const covered = computeManualUnitStatusPatch(practicals, undefined, 'Covered');
+    assert.equal(covered.status, 'Covered');
+    assert.equal(Object.keys(covered.subtopicProgress).length, 42);
+
+    // Included cleanly in Physics overall coverage (12 units total)
+    const physUnits = getUnitsBySubject('physics');
+    const physCoverage = computeSubjectCoverage(physUnits, {
+      'physics-practicals': {
+        unitId: 'physics-practicals',
+        status: covered.status,
+        notes: '',
+        subtopicProgress: covered.subtopicProgress,
+        updatedAt: '2026-12-26T00:00:00.000Z',
+      },
+    });
+    assert.equal(physCoverage.totalUnits, 12);
+    assert.equal(physCoverage.coveredUnits, 1);
+    assert.equal(physCoverage.coveredSubtopics, 42);
+    assert.equal(physCoverage.percent, 8); // 1 / 12 ~= 8%
   });
 
   it('sanitizes untrusted subtopicProgress maps safely', () => {

@@ -147,7 +147,9 @@ export function SubjectStatsTab({
                             topicMedium === 'si' ? 'font-sinhala' : ''
                           }`}
                         >
-                          {bar.order < 99 ? `${String(bar.order).padStart(2, '0')}. ` : ''}
+                          {bar.order < 99
+                            ? `${bar.codeLabel ?? String(bar.order).padStart(2, '0')}. `
+                            : ''}
                           {label}
                         </span>
                         <span className="shrink-0 font-medium text-white tabular-nums">

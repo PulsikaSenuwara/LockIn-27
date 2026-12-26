@@ -63,6 +63,8 @@ interface SettingsModalProps {
   onReorderPinnedPlaylist: (id: string, direction: 'up' | 'down') => void;
   onExportJson: () => void;
   onImportJson: (rawJson: string) => { valid: boolean; error?: string };
+  installModalOpen?: boolean;
+  onInstallModalOpenChange?: (open: boolean) => void;
 }
 
 export function SettingsModal({
@@ -81,12 +83,19 @@ export function SettingsModal({
   onReorderPinnedPlaylist,
   onExportJson,
   onImportJson,
+  installModalOpen: controlledInstallModalOpen,
+  onInstallModalOpenChange,
 }: SettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const deepLinkCleanupRef = useRef<(() => void) | null>(null);
   const widgetNoticeTimerRef = useRef<number | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
-  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [uncontrolledInstallModalOpen, setUncontrolledInstallModalOpen] = useState(false);
+  const installModalOpen = controlledInstallModalOpen ?? uncontrolledInstallModalOpen;
+  const setInstallModalOpen = (next: boolean) => {
+    setUncontrolledInstallModalOpen(next);
+    onInstallModalOpenChange?.(next);
+  };
   const [playlistName, setPlaylistName] = useState('');
   const [playlistInput, setPlaylistInput] = useState('');
   const [playlistError, setPlaylistError] = useState<string | null>(null);
@@ -100,13 +109,14 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) {
-      setInstallModalOpen(false);
+      setUncontrolledInstallModalOpen(false);
+      onInstallModalOpenChange?.(false);
       setNameFeedback(null);
       setNameError(null);
     } else {
       setNameInput(supabaseAuth.displayName ?? '');
     }
-  }, [open, supabaseAuth.displayName]);
+  }, [onInstallModalOpenChange, open, supabaseAuth.displayName]);
 
   const handleSaveDisplayName = async (e: FormEvent) => {
     e.preventDefault();
@@ -201,7 +211,7 @@ export function SettingsModal({
           animate="visible"
           exit="hidden"
           transition={TRANSITION_PANEL}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-3 sm:p-6"
+          className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/82"
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -214,7 +224,7 @@ export function SettingsModal({
             animate="visible"
             exit="exit"
             transition={TRANSITION_PANEL}
-            className="obsidian-glass flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] will-change-transform"
+            className="obsidian-glass flex max-h-[min(90dvh,100%)] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] will-change-transform"
           >
             <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.18] px-5 py-4 sm:px-8 sm:py-5">
               <h2 id="settings-modal-title" className="text-xl font-bold tracking-tight text-white">
@@ -280,7 +290,7 @@ export function SettingsModal({
                 <div>
                   <p className="text-sm font-medium text-white">Syllabus Unit Medium</p>
                   <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                    Applies only to the 35 official unit titles.
+                    Applies only to syllabus unit and practical titles.
                   </p>
                 </div>
                 <MonochromeTabs

@@ -25,7 +25,7 @@ export function FirstLoginMediumModal({ open, onSelect }: FirstLoginMediumModalP
           animate="visible"
           exit="hidden"
           transition={TRANSITION_PANEL}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4"
+          className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/82"
         >
           <motion.div
             key="first-login-panel"
@@ -46,8 +46,9 @@ export function FirstLoginMediumModal({ open, onSelect }: FirstLoginMediumModalP
               Choose Syllabus Unit Medium
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-[#A1A1AA]">
-              The interface stays 100% English. Only the 35 official G.C.E. A/L Bio Science syllabus
-              unit titles will display in your chosen medium. You can switch anytime in Settings.
+              The interface stays 100% English. Only the official G.C.E. A/L Bio Science syllabus
+              unit and practical titles will display in your chosen medium. You can switch anytime in
+              Settings.
             </p>
 
             <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">

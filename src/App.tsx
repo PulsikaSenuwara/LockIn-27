@@ -6,9 +6,13 @@ import { LiquidMetalSplash } from './components/LiquidMetalSplash';
 import { LensFlareOverlay } from './components/LensFlareOverlay';
 import { HomeDashboard } from './components/HomeDashboard';
 import { SubjectView } from './components/SubjectView';
-import { StudyMode } from './components/StudyMode';
+import { StudyMode, type StudyBackCommand, type StudyBackOverlayState } from './components/StudyMode';
 import { PastPapersHub } from './components/PastPapersHub';
-import { PastPaperMcqMode } from './components/PastPaperMcqMode';
+import {
+  PastPaperMcqMode,
+  type McqBackCommand,
+  type McqBackOverlayState,
+} from './components/PastPaperMcqMode';
 import { FirstLoginMediumModal } from './components/FirstLoginMediumModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StudySessionsLogModal } from './components/StudySessionsLogModal';
@@ -26,6 +30,13 @@ import {
   shouldPromptFirstLoginMedium,
   shouldShowAuthGate,
 } from './lib/authValidation';
+import {
+  predictNextBackNavSnapshot,
+  registerCapacitorBackButton,
+  resolveBackAction,
+  shouldArmHistoryGuard,
+  type BackNavSnapshot,
+} from './lib/backNavigation';
 import {
   navigateWithSweep as runUnifiedSweep,
   subscribeSweepState,
@@ -51,6 +62,8 @@ import {
 } from './lib/supabase';
 import type { SessionFilterSubject } from './lib/studySessionsLog';
 import { DEFAULT_EXAM_DATE, getColomboDateKey } from './lib/time';
+import { pushNativeWidgetSummary } from './lib/widgetBridge';
+import { buildLiveWidgetPayloadFromStore } from './lib/widgetSummary';
 import type {
   AmbientPresetId,
   AppSettings,
@@ -90,6 +103,7 @@ export default function App() {
   const [route, setRoute] = useState<RouteState>({ view: 'home' });
   const [splashDone, setSplashDone] = useState<boolean>(() => isAutostart());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [adminMode, setAdminMode] = useState<boolean>(() => readAdminModePreference());
   const [sessionLogOpen, setSessionLogOpen] = useState(false);
   const [sessionLogInitialSubject, setSessionLogInitialSubject] =
@@ -99,6 +113,17 @@ export default function App() {
   const [continuedOffline, setContinuedOffline] = useState(false);
   const [isSweeping, setIsSweeping] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const [mcqBackState, setMcqBackState] = useState<McqBackOverlayState>({
+    submitSheetOpen: false,
+    jumpGridOpen: false,
+    wiwaranaOpen: false,
+  });
+  const [studyBackState, setStudyBackState] = useState<StudyBackOverlayState>({
+    exitPromptOpen: false,
+    quickLogOpen: false,
+    audioPopoverOpen: false,
+    elapsedWorkSeconds: 0,
+  });
   const [viewReveal, setViewReveal] = useState<{
     originX: number;
     originY: number;
@@ -109,6 +134,15 @@ export default function App() {
   const [paperPacksLoading, setPaperPacksLoading] = useState(false);
 
   const isTransitioningRef = useRef(false);
+  const navSeqRef = useRef(0);
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const mcqBackActionRef = useRef<((cmd: McqBackCommand) => void) | null>(null);
+  const studyBackActionRef = useRef<((cmd: StudyBackCommand) => void) | null>(null);
+  const historyGuardArmedRef = useRef(false);
+  const ignoringProgrammaticPopRef = useRef(false);
+  const ignorePopResetTimerRef = useRef<number | null>(null);
+  const capacitorBackRegisteredRef = useRef(false);
   const revealSeqRef = useRef(0);
   const storeRef = useRef(store);
   storeRef.current = store;
@@ -140,6 +174,9 @@ export default function App() {
           saveFullStoreState(synced.state);
           setStore(synced.state);
           setCloudSpotifyRefreshToken(synced.spotifyRefreshToken);
+          void pushNativeWidgetSummary(buildLiveWidgetPayloadFromStore(synced.state));
+        } else {
+          void pushNativeWidgetSummary(buildLiveWidgetPayloadFromStore(storeRef.current));
         }
         void refreshPaperPacks();
       } finally {
@@ -149,7 +186,39 @@ export default function App() {
     [refreshPaperPacks],
   );
 
-  const supabaseAuth = useSupabaseAuth(handleSupabaseSignedIn);
+  const getLiveWidgetSummary = useCallback(
+    () => buildLiveWidgetPayloadFromStore(storeRef.current),
+    [],
+  );
+
+  const supabaseAuth = useSupabaseAuth(handleSupabaseSignedIn, getLiveWidgetSummary);
+
+  // Push live state directly to native Android Home Screen Widget whenever study sessions,
+  // MCQ completions, manual logs, syllabus coverage, or to-dos change, or app backgrounds.
+  useEffect(() => {
+    if (!supabaseAuth.isNativeWidgetHost || !supabaseAuth.user) return;
+    const timer = window.setTimeout(() => {
+      void pushNativeWidgetSummary(buildLiveWidgetPayloadFromStore(storeRef.current));
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    supabaseAuth.isNativeWidgetHost,
+    supabaseAuth.user,
+    store.study_sessions,
+    store.unit_statuses,
+    store.todos,
+  ]);
+
+  useEffect(() => {
+    if (!supabaseAuth.isNativeWidgetHost || !supabaseAuth.user) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        void pushNativeWidgetSummary(buildLiveWidgetPayloadFromStore(storeRef.current));
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [supabaseAuth.isNativeWidgetHost, supabaseAuth.user]);
   const cloudSettingsLoadedForUser =
     Boolean(supabaseAuth.user) && cloudSettingsHydratedUserId === supabaseAuth.user?.id;
   const spotify = useSpotifyAuth({
@@ -615,9 +684,11 @@ export default function App() {
   const navigateWithSweep = useCallback(
     (nextView: RouteState, originEventOrRect?: SweepOriginInput) => {
       if (isTransitioningRef.current) return;
+      const seq = ++navSeqRef.current;
       runUnifiedSweep({
         origin: originEventOrRect,
         onSwap: (resolved) => {
+          if (navSeqRef.current !== seq) return;
           revealSeqRef.current += 1;
           setViewReveal({
             originX: resolved.originX,
@@ -631,16 +702,179 @@ export default function App() {
     [],
   );
 
+  const navigateBackToView = useCallback(
+    (nextView: RouteState, originEventOrRect?: SweepOriginInput) => {
+      if (isTransitioningRef.current) {
+        navSeqRef.current += 1;
+        setRoute(nextView);
+        return;
+      }
+      navigateWithSweep(nextView, originEventOrRect);
+    },
+    [navigateWithSweep],
+  );
+
   const exitStudyModeWithSweep = useCallback(
     (subject: SubjectId, session: StudySession | null, originEventOrRect?: SweepOriginInput) => {
-      if (isTransitioningRef.current) return;
       if (session) {
         updateSlice('study_sessions', (prev) => [session, ...prev]);
       }
-      navigateWithSweep({ view: 'subject', subject }, originEventOrRect);
+      navigateBackToView({ view: 'subject', subject }, originEventOrRect);
     },
-    [navigateWithSweep, updateSlice],
+    [navigateBackToView, updateSlice],
   );
+
+  // Centralized Android / browser back-navigation state snapshot
+  const backNavSnapshot: BackNavSnapshot = {
+    routeView: route.view,
+    mcqReturnTo: route.view === 'mcq-session' ? route.returnTo : undefined,
+    installModalOpen: settingsOpen && installModalOpen,
+    settingsOpen,
+    sessionLogOpen,
+    authModalOpen: authScreenManualOpen,
+    mcqSubmitSheetOpen: route.view === 'mcq-session' && mcqBackState.submitSheetOpen,
+    mcqJumpGridOpen: route.view === 'mcq-session' && mcqBackState.jumpGridOpen,
+    mcqWiwaranaOpen: route.view === 'mcq-session' && mcqBackState.wiwaranaOpen,
+    studyExitPromptOpen: route.view === 'study' && studyBackState.exitPromptOpen,
+    studyQuickLogOpen: route.view === 'study' && studyBackState.quickLogOpen,
+    studyAudioPopoverOpen: route.view === 'study' && studyBackState.audioPopoverOpen,
+    studyElapsedWorkSeconds: route.view === 'study' ? studyBackState.elapsedWorkSeconds : 0,
+  };
+  const backNavSnapshotRef = useRef<BackNavSnapshot>(backNavSnapshot);
+  backNavSnapshotRef.current = backNavSnapshot;
+
+  const executeBackNavigation = useCallback((): {
+    handled: boolean;
+    nextSnapshot: BackNavSnapshot;
+  } => {
+    const current = backNavSnapshotRef.current;
+    const action = resolveBackAction(current);
+    const nextSnapshot = predictNextBackNavSnapshot(current, action);
+
+    if (action === 'allow-app-exit') {
+      return { handled: false, nextSnapshot };
+    }
+
+    backNavSnapshotRef.current = nextSnapshot;
+
+    switch (action) {
+      case 'close-install-modal':
+        setInstallModalOpen(false);
+        break;
+      case 'close-settings-modal':
+        setInstallModalOpen(false);
+        setSettingsOpen(false);
+        break;
+      case 'close-session-log-modal':
+        setSessionLogOpen(false);
+        break;
+      case 'close-auth-modal':
+        setAuthScreenManualOpen(false);
+        break;
+      case 'close-mcq-submit-sheet':
+      case 'close-mcq-jump-grid':
+      case 'close-mcq-wiwarana':
+        mcqBackActionRef.current?.(action);
+        break;
+      case 'exit-mcq':
+        if (mcqBackActionRef.current) {
+          mcqBackActionRef.current('exit-mcq');
+        } else if (routeRef.current.view === 'mcq-session') {
+          const cur = routeRef.current;
+          navigateBackToView(
+            cur.returnTo === 'papers'
+              ? { view: 'papers', subject: cur.subject }
+              : { view: 'subject', subject: cur.subject },
+          );
+        }
+        break;
+      case 'close-study-exit-prompt':
+      case 'close-study-quick-log':
+      case 'close-study-audio-popover':
+      case 'prompt-study-exit':
+      case 'exit-study-discard':
+        if (studyBackActionRef.current) {
+          studyBackActionRef.current(action);
+        } else if (routeRef.current.view === 'study') {
+          navigateBackToView({ view: 'subject', subject: routeRef.current.subject });
+        }
+        break;
+      case 'exit-papers-to-subject':
+        if (routeRef.current.view === 'papers') {
+          navigateBackToView({ view: 'subject', subject: routeRef.current.subject });
+        }
+        break;
+      case 'exit-subject-to-home':
+        navigateBackToView({ view: 'home' });
+        break;
+    }
+
+    return { handled: true, nextSnapshot };
+  }, [navigateBackToView]);
+
+  // Register Capacitor native Android backButton listener when running inside a native APK
+  useEffect(() => {
+    const reg = registerCapacitorBackButton(() => executeBackNavigation().handled);
+    capacitorBackRegisteredRef.current = reg.registered;
+    return () => {
+      capacitorBackRegisteredRef.current = false;
+      reg.cleanup();
+    };
+  }, [executeBackNavigation]);
+
+  // Browser / PWA / WebView history popstate listener so Android back gesture navigates in-app
+  useEffect(() => {
+    const onPopState = () => {
+      if (ignoringProgrammaticPopRef.current) {
+        ignoringProgrammaticPopRef.current = false;
+        if (ignorePopResetTimerRef.current !== null) {
+          window.clearTimeout(ignorePopResetTimerRef.current);
+          ignorePopResetTimerRef.current = null;
+        }
+        return;
+      }
+
+      if (capacitorBackRegisteredRef.current) return;
+
+      historyGuardArmedRef.current = false;
+      const { handled, nextSnapshot } = executeBackNavigation();
+      if (handled && shouldArmHistoryGuard(nextSnapshot)) {
+        window.history.pushState({ lockinBackGuard: true }, '');
+        historyGuardArmedRef.current = true;
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (ignorePopResetTimerRef.current !== null) {
+        window.clearTimeout(ignorePopResetTimerRef.current);
+        ignorePopResetTimerRef.current = null;
+      }
+    };
+  }, [executeBackNavigation]);
+
+  // Arm/disarm the single history guard entry as the user enters/leaves deeper views or overlays
+  const shouldGuardBack = shouldArmHistoryGuard(backNavSnapshot);
+  useEffect(() => {
+    if (capacitorBackRegisteredRef.current) return;
+
+    if (shouldGuardBack && !historyGuardArmedRef.current) {
+      window.history.pushState({ lockinBackGuard: true }, '');
+      historyGuardArmedRef.current = true;
+    } else if (!shouldGuardBack && historyGuardArmedRef.current) {
+      historyGuardArmedRef.current = false;
+      ignoringProgrammaticPopRef.current = true;
+      window.history.back();
+      if (ignorePopResetTimerRef.current !== null) {
+        window.clearTimeout(ignorePopResetTimerRef.current);
+      }
+      ignorePopResetTimerRef.current = window.setTimeout(() => {
+        ignoringProgrammaticPopRef.current = false;
+        ignorePopResetTimerRef.current = null;
+      }, 150);
+    }
+  }, [shouldGuardBack]);
 
   const isFullscreenFocus = route.view === 'study' || route.view === 'mcq-session';
   const showAuthScreen = shouldShowAuthGate({
@@ -906,6 +1140,8 @@ export default function App() {
                   exitStudyModeWithSweep(route.subject, session, el)
                 }
                 onExitDiscard={(el) => exitStudyModeWithSweep(route.subject, null, el)}
+                onBackStateChange={setStudyBackState}
+                backActionRef={studyBackActionRef}
               />
             )}
 
@@ -920,7 +1156,7 @@ export default function App() {
                 }
                 onCompleteAttempt={handleCompletePaperAttempt}
                 onExit={(sourceEl) =>
-                  navigateWithSweep(
+                  navigateBackToView(
                     route.returnTo === 'papers'
                       ? { view: 'papers', subject: route.subject }
                       : { view: 'subject', subject: route.subject },
@@ -928,6 +1164,8 @@ export default function App() {
                   )
                 }
                 onOverlayChange={setOverlayOpen}
+                onBackStateChange={setMcqBackState}
+                backActionRef={mcqBackActionRef}
               />
             )}
           </div>
@@ -966,6 +1204,7 @@ export default function App() {
           }}
           onOpenAuthModal={() => setAuthScreenManualOpen(true)}
           onClose={() => {
+            setInstallModalOpen(false);
             setSettingsOpen(false);
           }}
           onUpdateSettings={handleUpdateSettings}
@@ -974,13 +1213,15 @@ export default function App() {
           onReorderPinnedPlaylist={handleReorderPinnedPlaylist}
           onExportJson={handleExportJson}
           onImportJson={handleImportJson}
+          installModalOpen={installModalOpen}
+          onInstallModalOpenChange={setInstallModalOpen}
         />
 
         {/* Quiet pure-monochrome Offline PWA indicator when network is offline */}
         {!isOnline && (
           <div
             role="status"
-            className="fixed bottom-4 left-4 z-50 rounded-full border border-white/15 bg-[#121215]/95 px-3.5 py-1.5 text-xs font-medium text-[#D4D4D8]"
+            className="safe-offline-pill fixed z-50 rounded-full border border-white/15 bg-[#121215]/95 px-3.5 py-1.5 text-xs font-medium text-[#D4D4D8]"
           >
             Offline · Local storage active
           </div>
