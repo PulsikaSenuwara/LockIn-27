@@ -6,7 +6,15 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const BUILD_ID =
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    process.env.GITHUB_SHA ||
+    String(Date.now());
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(BUILD_ID),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -55,7 +63,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -92,6 +100,21 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'write-version-json',
+        apply: 'build',
+        writeBundle(options): void {
+          const outDir = options.dir
+            ? path.resolve(options.dir)
+            : path.resolve(import.meta.dirname, 'dist');
+          fs.mkdirSync(outDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(outDir, 'version.json'),
+            `${JSON.stringify({ buildId: BUILD_ID }, null, 2)}\n`,
+            'utf-8',
+          );
+        },
+      },
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',

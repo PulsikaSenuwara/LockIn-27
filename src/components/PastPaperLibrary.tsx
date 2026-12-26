@@ -39,6 +39,7 @@ interface PastPaperLibraryProps {
   onStartPaper: (pack: PaperPack, sourceEl: Element | null) => void;
   onReviewPaper: (pack: PaperPack, attempt: PaperAttempt, sourceEl: Element | null) => void;
   onPacksChanged: () => void;
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
 /**
@@ -60,6 +61,7 @@ export function PastPaperLibrary({
   onStartPaper,
   onReviewPaper,
   onPacksChanged,
+  onUploadingChange,
 }: PastPaperLibraryProps) {
   const meta = SUBJECT_MAP[subject];
   const allowWiwarana = isWiwaranaAllowedForSubject(subject);
@@ -80,6 +82,16 @@ export function PastPaperLibrary({
     setFailedFiles([]);
     setPendingUpload(null);
   }, [subject]);
+
+  useEffect(() => {
+    onUploadingChange?.(uploading);
+  }, [onUploadingChange, uploading]);
+
+  useEffect(() => {
+    return () => {
+      onUploadingChange?.(false);
+    };
+  }, [onUploadingChange]);
 
   const subjectPacks = useMemo(
     () =>

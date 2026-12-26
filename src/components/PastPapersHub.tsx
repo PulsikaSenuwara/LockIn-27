@@ -18,6 +18,7 @@ interface PastPapersHubProps {
   onStartPaper: (pack: PaperPack, sourceEl: Element | null) => void;
   onReviewPaper: (pack: PaperPack, attempt: PaperAttempt, sourceEl: Element | null) => void;
   onRefreshPacks: () => void;
+  onAdminUploadingChange?: (uploading: boolean) => void;
 }
 
 /**
@@ -39,6 +40,7 @@ export function PastPapersHub({
   onStartPaper,
   onReviewPaper,
   onRefreshPacks,
+  onAdminUploadingChange,
 }: PastPapersHubProps) {
   const meta = SUBJECT_MAP[subject];
   const allowWiwarana = isWiwaranaAllowedForSubject(subject);
@@ -99,6 +101,7 @@ export function PastPapersHub({
           onStartPaper={onStartPaper}
           onReviewPaper={onReviewPaper}
           onPacksChanged={onRefreshPacks}
+          onUploadingChange={onAdminUploadingChange}
         />
       </section>
     </main>

@@ -71,6 +71,7 @@ interface SubjectViewProps {
   onStartPaper: (pack: PaperPack, sourceEl: Element | null) => void;
   onReviewPaper: (pack: PaperPack, attempt: PaperAttempt, sourceEl: Element | null) => void;
   onRefreshPaperPacks: () => void;
+  onAdminUploadingChange?: (uploading: boolean) => void;
   onUpdateUnit: (
     unitId: string,
     patch: Partial<Pick<UnitProgressRecord, 'status' | 'notes' | 'subtopicProgress'>>,
@@ -118,6 +119,7 @@ export function SubjectView({
   onStartPaper,
   onReviewPaper,
   onRefreshPaperPacks,
+  onAdminUploadingChange,
   onUpdateUnit,
   onAddPastPaperLog,
   onUpdatePastPaperLog,
@@ -541,6 +543,7 @@ export function SubjectView({
               onStartPaper={onStartPaper}
               onReviewPaper={onReviewPaper}
               onPacksChanged={onRefreshPaperPacks}
+              onUploadingChange={onAdminUploadingChange}
             />
           </div>
         )}

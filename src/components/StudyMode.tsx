@@ -47,6 +47,7 @@ export interface StudyBackOverlayState {
   quickLogOpen: boolean;
   audioPopoverOpen: boolean;
   elapsedWorkSeconds: number;
+  timerActive?: boolean;
 }
 
 export type StudyBackCommand =
@@ -458,8 +459,16 @@ export function StudyMode({
       quickLogOpen: showQuickLog,
       audioPopoverOpen,
       elapsedWorkSeconds,
+      timerActive: isRunning || elapsedWorkSeconds > 0,
     });
-  }, [audioPopoverOpen, elapsedWorkSeconds, onBackStateChange, showExitPrompt, showQuickLog]);
+  }, [
+    audioPopoverOpen,
+    elapsedWorkSeconds,
+    isRunning,
+    onBackStateChange,
+    showExitPrompt,
+    showQuickLog,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -468,6 +477,7 @@ export function StudyMode({
         quickLogOpen: false,
         audioPopoverOpen: false,
         elapsedWorkSeconds: 0,
+        timerActive: false,
       });
     };
   }, [onBackStateChange]);

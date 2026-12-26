@@ -221,6 +221,10 @@ export function extractRemoteAppSettings(
           typeof rawHomeCards.countdown === 'boolean'
             ? rawHomeCards.countdown
             : fallback.homeCards.countdown,
+        weekPlanner:
+          typeof rawHomeCards.weekPlanner === 'boolean'
+            ? rawHomeCards.weekPlanner
+            : fallback.homeCards.weekPlanner,
         workedHours:
           typeof rawHomeCards.workedHours === 'boolean'
             ? rawHomeCards.workedHours

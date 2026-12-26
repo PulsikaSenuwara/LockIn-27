@@ -732,6 +732,7 @@ export function createDemoWorkspace(now: Date = new Date()): DemoWorkspaceSeed {
       mcqInvertImages: false,
       homeCards: {
         countdown: true,
+        weekPlanner: true,
         workedHours: true,
         heatmap: true,
         todos: true,

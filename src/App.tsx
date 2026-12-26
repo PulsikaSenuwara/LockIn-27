@@ -31,6 +31,7 @@ import {
   createDemoWorkspace,
 } from './data/demoData';
 import { SUBJECT_MAP, SYLLABUS_UNITS } from './data/syllabus';
+import { useAutoUpdate } from './hooks/useAutoUpdate';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useSpotifyAuth } from './hooks/useSpotify';
 import { useSupabaseAuth } from './hooks/useSupabaseAuth';
@@ -132,6 +133,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
   const [adminMode, setAdminMode] = useState<boolean>(() => readAdminModePreference());
+  const [adminUploading, setAdminUploading] = useState(false);
   const [sessionLogOpen, setSessionLogOpen] = useState(false);
   const [sessionLogInitialSubject, setSessionLogInitialSubject] =
     useState<SessionFilterSubject>('all');
@@ -154,6 +156,7 @@ export default function App() {
     quickLogOpen: false,
     audioPopoverOpen: false,
     elapsedWorkSeconds: 0,
+    timerActive: false,
   });
   const [plannerBackState, setPlannerBackState] = useState<PlannerBackOverlayState>({
     blockModalOpen: false,
@@ -319,6 +322,7 @@ export default function App() {
         quickLogOpen: false,
         audioPopoverOpen: false,
         elapsedWorkSeconds: 0,
+        timerActive: false,
       });
       setPlannerBackState({
         blockModalOpen: false,
@@ -1184,6 +1188,16 @@ export default function App() {
     isAutostart: isAutostart(),
   });
 
+  // Protect active MCQ sessions, running/paused Study Focus sessions, Admin ZIP uploads, and Week Planner block editing from mid-session reloads
+  const isBusySession =
+    canAccessApp &&
+    (route.view === 'mcq-session' ||
+      (route.view === 'study' &&
+        (Boolean(studyBackState.timerActive) || studyBackState.elapsedWorkSeconds > 0)) ||
+      adminUploading ||
+      (route.view === 'planner' && plannerBackState.blockModalOpen));
+  const { updatePending, isUpdating } = useAutoUpdate(isBusySession);
+
   if (authGateState === 'loading') {
     return (
       <MotionConfig reducedMotion="user">
@@ -1407,6 +1421,7 @@ export default function App() {
                 onRefreshPaperPacks={() => {
                   if (!isDemoMode) void refreshPaperPacks();
                 }}
+                onAdminUploadingChange={setAdminUploading}
                 onUpdateUnit={handleUpdateUnit}
                 onAddPastPaperLog={handleAddPastPaperLog}
                 onUpdatePastPaperLog={handleUpdatePastPaperLog}
@@ -1457,6 +1472,7 @@ export default function App() {
                   )
                 }
                 onRefreshPacks={() => void refreshPaperPacks()}
+                onAdminUploadingChange={setAdminUploading}
               />
             )}
 
@@ -1609,6 +1625,31 @@ export default function App() {
               onInstallModalOpenChange={setInstallModalOpen}
             />
           </>
+        )}
+
+        {/* Non-blocking pending update pill during protected MCQ / Study / Upload / Edit sessions */}
+        {updatePending && !isUpdating && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="auto-update-pending-pill"
+            className="pointer-events-none fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+4.25rem)] z-[65] -translate-x-1/2 whitespace-nowrap rounded-full border border-white/15 bg-[#121218]/92 px-3 py-1 text-[11px] font-medium tracking-[0.01em] text-[#D4D4D8] shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-md"
+          >
+            Update ready — will refresh after session
+          </div>
+        )}
+
+        {/* Brief monochrome updating toast immediately preceding a single guarded reload */}
+        {isUpdating && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="auto-update-reloading-toast"
+            className="pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] left-1/2 z-[70] inline-flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-white/20 bg-[#121218]/95 px-4 py-2 text-xs font-medium text-white shadow-[0_12px_32px_rgba(0,0,0,0.6)] backdrop-blur-md"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-white/80" aria-hidden="true" />
+            <span>Updating LockIn 27…</span>
+          </div>
         )}
 
         {/* Quiet pure-monochrome Offline PWA indicator when network is offline */}

@@ -124,7 +124,7 @@ test('sanitizeAppSettings clamps and validates every enum and range', () => {
   assert.equal(clean.mcqInvertImages, false);
   assert.equal('sweepTint' in clean, false);
   assert.equal('bgMode' in clean, false);
-  assert.deepEqual(clean.homeCardOrder, ['analytics', 'todos']);
+  assert.deepEqual(clean.homeCardOrder, ['weekPlanner', 'analytics', 'todos']);
 
   // Any previously saved custom examDate or cursorShip=false must be overridden
   const overridden = sanitizeAppSettings({ examDate: '2027-11-20', cursorShip: false });
@@ -174,7 +174,11 @@ test('parseAndValidateBackupJson safely hydrates v1 backup payloads and v4 paper
     assert.equal(parsed.state.app_settings.audioSource, 'ambient');
     assert.equal(parsed.state.app_settings.spotifyAutoSync, false);
     assert.equal(parsed.state.app_settings.spotifyMonochromeArt, true);
-    assert.deepEqual(parsed.state.app_settings.homeCardOrder, ['analytics', 'todos']);
+    assert.deepEqual(parsed.state.app_settings.homeCardOrder, [
+      'weekPlanner',
+      'analytics',
+      'todos',
+    ]);
   }
 });
 
@@ -226,6 +230,7 @@ test('sanitizeAppSettings defaults homeCards to all true and preserves partial b
   const legacy = sanitizeAppSettings({ topicMedium: 'en' });
   assert.deepEqual(legacy.homeCards, {
     countdown: true,
+    weekPlanner: true,
     workedHours: true,
     heatmap: true,
     todos: true,
@@ -236,24 +241,56 @@ test('sanitizeAppSettings defaults homeCards to all true and preserves partial b
   });
   assert.deepEqual(partial.homeCards, {
     countdown: false,
+    weekPlanner: true,
     workedHours: true,
     heatmap: false,
     todos: false,
   });
+
+  const weekPlannerOff = sanitizeAppSettings({
+    homeCards: { countdown: true, weekPlanner: false, workedHours: true, heatmap: true, todos: true },
+  });
+  assert.equal(weekPlannerOff.homeCards.weekPlanner, false);
 });
 
-test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve custom card order safely', () => {
-  assert.deepEqual(sanitizeHomeCardOrder(null), ['analytics', 'todos']);
-  assert.deepEqual(sanitizeHomeCardOrder(['todos', 'todos', 'subjects', 'countdown']), [
+test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup migrate and preserve custom card order safely', () => {
+  assert.deepEqual(sanitizeHomeCardOrder(null), ['weekPlanner', 'analytics', 'todos']);
+  // Legacy saved layout without weekPlanner inserts weekPlanner right before analytics without resetting saved positions
+  assert.deepEqual(sanitizeHomeCardOrder(['analytics', 'todos']), [
+    'weekPlanner',
+    'analytics',
     'todos',
+  ]);
+  assert.deepEqual(sanitizeHomeCardOrder(['todos', 'analytics']), [
+    'todos',
+    'weekPlanner',
     'analytics',
   ]);
+  assert.deepEqual(sanitizeHomeCardOrder(['todos', 'todos', 'subjects', 'countdown']), [
+    'todos',
+    'weekPlanner',
+    'analytics',
+  ]);
+  // Explicit user placement of weekPlanner is preserved untouched
+  assert.deepEqual(sanitizeHomeCardOrder(['analytics', 'todos', 'weekPlanner']), [
+    'analytics',
+    'todos',
+    'weekPlanner',
+  ]);
 
-  const movedUp = reorderHomeCardSection(['analytics', 'todos'], 'todos', 'up');
-  assert.deepEqual(movedUp, ['todos', 'analytics']);
-  assert.deepEqual(reorderHomeCardSection(movedUp, 'todos', 'up'), ['todos', 'analytics']);
-  const movedDown = reorderHomeCardSection(movedUp, 'todos', 'down');
-  assert.deepEqual(movedDown, ['analytics', 'todos']);
+  const movedDown = reorderHomeCardSection(
+    ['weekPlanner', 'analytics', 'todos'],
+    'weekPlanner',
+    'down',
+  );
+  assert.deepEqual(movedDown, ['analytics', 'weekPlanner', 'todos']);
+  const movedUp = reorderHomeCardSection(movedDown, 'todos', 'up');
+  assert.deepEqual(movedUp, ['analytics', 'todos', 'weekPlanner']);
+  assert.deepEqual(reorderHomeCardSection(movedUp, 'analytics', 'up'), [
+    'analytics',
+    'todos',
+    'weekPlanner',
+  ]);
 
   const backupJson = JSON.stringify({
     version: 4,
@@ -274,6 +311,11 @@ test('sanitizeHomeCardOrder, reorderHomeCardSection, and JSON backup preserve cu
   const parsed = parseAndValidateBackupJson(backupJson);
   assert.equal(parsed.valid, true);
   if (parsed.valid) {
-    assert.deepEqual(parsed.state.app_settings.homeCardOrder, ['todos', 'analytics']);
+    assert.deepEqual(parsed.state.app_settings.homeCardOrder, [
+      'todos',
+      'weekPlanner',
+      'analytics',
+    ]);
+    assert.equal(parsed.state.app_settings.homeCards.weekPlanner, true);
   }
 });

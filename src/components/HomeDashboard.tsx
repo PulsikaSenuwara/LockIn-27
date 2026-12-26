@@ -129,60 +129,63 @@ export function HomeDashboard({
   const showBothAnalytics = showWorkedHours && showHeatmap;
   const orderedSections = sanitizeHomeCardOrder(homeCardOrder);
 
-  const thisWeekCard = (
-    <DashboardThisWeekCard
-      userId={userId}
-      isDemoMode={isDemoMode}
-      demoBlocks={demoBlocks}
-      onDemoSaveBlock={onDemoSaveBlock}
-      onDemoDeleteBlock={onDemoDeleteBlock}
-      topicMedium={topicMedium}
-      paperPacks={paperPacks}
-      onOpenWeekPlanner={onOpenWeekPlanner}
-      onStartBlock={onStartPlannerBlock}
-    />
-  );
-
   const renderSection = (sectionId: HomeCardSectionId): ReactNode => {
+    if (sectionId === 'weekPlanner') {
+      if (!homeCards.weekPlanner) return null;
+      return (
+        <div key="weekPlanner" data-testid="home-section-week-planner">
+          <DashboardThisWeekCard
+            userId={userId}
+            isDemoMode={isDemoMode}
+            demoBlocks={demoBlocks}
+            onDemoSaveBlock={onDemoSaveBlock}
+            onDemoDeleteBlock={onDemoDeleteBlock}
+            topicMedium={topicMedium}
+            paperPacks={paperPacks}
+            onOpenWeekPlanner={onOpenWeekPlanner}
+            onStartBlock={onStartPlannerBlock}
+          />
+        </div>
+      );
+    }
+
     if (sectionId === 'analytics') {
       if (!showAnalyticsRow) return null;
       return (
-        <div key="analytics">
-          {thisWeekCard}
-          <section
-            aria-label="Worked Hours and Consistency"
-            data-testid="home-section-analytics"
-            className={`mt-5 grid grid-cols-1 items-stretch gap-5 ${
-              showBothAnalytics ? 'lg:grid-cols-12' : ''
-            }`}
-          >
-            {showWorkedHours && (
-              <div
-                data-testid="home-worked-hours-slot"
-                className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
-              >
-                <WorkedHoursChart
-                  sessions={sessions}
-                  onOpenHistory={onOpenSessionLog}
-                  selectedMonth={analyticsMonth}
-                  onSelectMonth={setAnalyticsMonth}
-                />
-              </div>
-            )}
-            {showHeatmap && (
-              <div
-                data-testid="home-heatmap-slot"
-                className={showBothAnalytics ? 'lg:col-span-5' : 'w-full'}
-              >
-                <ConsistencyHeatmapCard
-                  sessions={sessions}
-                  selectedMonth={analyticsMonth}
-                  onSelectMonth={setAnalyticsMonth}
-                />
-              </div>
-            )}
-          </section>
-        </div>
+        <section
+          key="analytics"
+          aria-label="Worked Hours and Consistency"
+          data-testid="home-section-analytics"
+          className={`mt-5 grid grid-cols-1 items-stretch gap-5 ${
+            showBothAnalytics ? 'lg:grid-cols-12' : ''
+          }`}
+        >
+          {showWorkedHours && (
+            <div
+              data-testid="home-worked-hours-slot"
+              className={showBothAnalytics ? 'lg:col-span-7' : 'w-full'}
+            >
+              <WorkedHoursChart
+                sessions={sessions}
+                onOpenHistory={onOpenSessionLog}
+                selectedMonth={analyticsMonth}
+                onSelectMonth={setAnalyticsMonth}
+              />
+            </div>
+          )}
+          {showHeatmap && (
+            <div
+              data-testid="home-heatmap-slot"
+              className={showBothAnalytics ? 'lg:col-span-5' : 'w-full'}
+            >
+              <ConsistencyHeatmapCard
+                sessions={sessions}
+                selectedMonth={analyticsMonth}
+                onSelectMonth={setAnalyticsMonth}
+              />
+            </div>
+          )}
+        </section>
       );
     }
 
@@ -409,9 +412,8 @@ export function HomeDashboard({
         </div>
       </section>
 
-      {/* 3. Reorderable dashboard sections below pinned Countdown & Subjects (This Week + Analytics · To-Do) */}
+      {/* 3. Reorderable dashboard sections below pinned Countdown & Subjects (Week Planner · Analytics · To-Do) */}
       <div data-testid="home-reorderable-sections">
-        {!showAnalyticsRow && thisWeekCard}
         {orderedSections.map((sectionId) => renderSection(sectionId))}
       </div>
     </main>

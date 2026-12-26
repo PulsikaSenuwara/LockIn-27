@@ -41,6 +41,7 @@ export const STORAGE_KEYS = {
 } as const;
 
 export const DEFAULT_HOME_CARD_ORDER: readonly HomeCardSectionId[] = [
+  'weekPlanner',
   'analytics',
   'todos',
 ] as const;
@@ -58,6 +59,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   mcqInvertImages: true,
   homeCards: {
     countdown: true,
+    weekPlanner: true,
     workedHours: true,
     heatmap: true,
     todos: true,
@@ -103,8 +105,18 @@ export function sanitizeHomeCardOrder(raw: unknown): HomeCardSectionId[] {
     }
   }
   for (const fallbackId of DEFAULT_HOME_CARD_ORDER) {
-    if (!out.includes(fallbackId)) {
+    if (fallbackId !== 'weekPlanner' && !out.includes(fallbackId)) {
       out.push(fallbackId);
+    }
+  }
+  // Clean migration: if a previously saved order lacks 'weekPlanner', insert it right before 'analytics'
+  // without resetting any other saved card positions.
+  if (!out.includes('weekPlanner')) {
+    const analyticsIdx = out.indexOf('analytics');
+    if (analyticsIdx !== -1) {
+      out.splice(analyticsIdx, 0, 'weekPlanner');
+    } else {
+      out.unshift('weekPlanner');
     }
   }
   return out;
@@ -192,6 +204,10 @@ export function sanitizeAppSettings(raw: unknown): AppSettings {
       typeof rawHomeCards.countdown === 'boolean'
         ? rawHomeCards.countdown
         : DEFAULT_APP_SETTINGS.homeCards.countdown,
+    weekPlanner:
+      typeof rawHomeCards.weekPlanner === 'boolean'
+        ? rawHomeCards.weekPlanner
+        : DEFAULT_APP_SETTINGS.homeCards.weekPlanner,
     workedHours:
       typeof rawHomeCards.workedHours === 'boolean'
         ? rawHomeCards.workedHours

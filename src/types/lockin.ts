@@ -203,10 +203,11 @@ export interface ResourceLink {
   createdAt: string;
 }
 
-export type HomeCardSectionId = 'analytics' | 'todos';
+export type HomeCardSectionId = 'weekPlanner' | 'analytics' | 'todos';
 
 export interface HomeCardsConfig {
   countdown: boolean;
+  weekPlanner: boolean;
   workedHours: boolean;
   heatmap: boolean;
   todos: boolean;
