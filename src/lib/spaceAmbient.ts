@@ -170,6 +170,173 @@ export function normalizeParallaxPoint(
 }
 
 // ============================================================================
+// Staggered Individual Star Twinkle Pool (2–4 spaced-out soft glints at a time)
+// ============================================================================
+
+export const MAX_ACTIVE_TWINKLES = 4;
+export const TWINKLE_SPAWN_MIN_SEC = 0.8;
+export const TWINKLE_SPAWN_MAX_SEC = 1.8;
+export const TWINKLE_DURATION_MIN_SEC = 2.0;
+export const TWINKLE_DURATION_MAX_SEC = 2.8;
+export const TWINKLE_SPARKLE_MIN_RADIUS = 6.0;
+export const TWINKLE_SPARKLE_MAX_RADIUS = 9.0;
+export const MIN_TWINKLE_SEPARATION = 0.22;
+
+export interface StarTwinkleSlot {
+  /** Index into the stars array, or -1 when slot is inactive */
+  starIndex: number;
+  elapsed: number;
+  duration: number;
+  /** Current 0..1 smooth ease-in-out intensity */
+  intensity: number;
+  /** Half-width of the 4-point star glint in px (6.0..9.0 => 12..18px tip-to-tip) */
+  sparkleRadius: number;
+}
+
+export interface StarTwinklePool {
+  /** Fixed pre-allocated slot array mutated strictly in place (zero per-frame allocations) */
+  slots: StarTwinkleSlot[];
+  /** Countdown (seconds) until the next random star glint triggers */
+  nextSpawnIn: number;
+  /** Active count of currently twinkling stars (0..MAX_ACTIVE_TWINKLES) */
+  activeCount: number;
+  /** Last star index that completed a twinkle so it is not immediately re-picked */
+  lastCompletedIndex: number;
+}
+
+/** Toroidal distance on wrapped [0, 1) x [0, 1) starfield coordinates */
+export function toroidalDistance(ax: number, ay: number, bx: number, by: number): number {
+  let dx = Math.abs(ax - bx);
+  let dy = Math.abs(ay - by);
+  if (dx > 0.5) dx = 1 - dx;
+  if (dy > 0.5) dy = 1 - dy;
+  return Math.hypot(dx, dy);
+}
+
+/** Smooth C-infinity ease-in-out bell curve: 0 at t=0, 1 at t=0.5, 0 at t=1 */
+export function computeTwinkleEnvelope(progress: number): number {
+  if (progress <= 0 || progress >= 1) return 0;
+  const s = Math.sin(Math.PI * progress);
+  return s * s;
+}
+
+export function createStarTwinklePool(rand: () => number = Math.random): StarTwinklePool {
+  const slots: StarTwinkleSlot[] = new Array(MAX_ACTIVE_TWINKLES);
+  for (let i = 0; i < MAX_ACTIVE_TWINKLES; i += 1) {
+    slots[i] = {
+      starIndex: -1,
+      elapsed: 0,
+      duration: TWINKLE_DURATION_MIN_SEC,
+      intensity: 0,
+      sparkleRadius: TWINKLE_SPARKLE_MIN_RADIUS,
+    };
+  }
+  return {
+    slots,
+    nextSpawnIn: 0.35 + rand() * 0.55,
+    activeCount: 0,
+    lastCompletedIndex: -1,
+  };
+}
+
+/**
+ * Advances active star twinkle envelopes and spawns a new spaced-out random glint
+ * every ~0.8–1.8s (up to 4 simultaneous glints, never clustered next to each other).
+ * Mutates `pool` strictly in place (zero per-frame allocations).
+ */
+export function stepStarTwinklePool(
+  pool: StarTwinklePool,
+  stars: readonly GalaxyStar[],
+  dtSec: number,
+  rand: () => number = Math.random,
+): void {
+  const clampedDt = Math.min(Math.max(dtSec, 0), 0.1);
+  const slots = pool.slots;
+  let activeCount = 0;
+  let freeSlotIndex = -1;
+
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    if (slot.starIndex < 0) {
+      if (freeSlotIndex === -1) freeSlotIndex = i;
+      continue;
+    }
+
+    slot.elapsed += clampedDt;
+    if (slot.elapsed >= slot.duration) {
+      pool.lastCompletedIndex = slot.starIndex;
+      slot.starIndex = -1;
+      slot.elapsed = 0;
+      slot.intensity = 0;
+      if (freeSlotIndex === -1) freeSlotIndex = i;
+      continue;
+    }
+
+    slot.intensity = computeTwinkleEnvelope(slot.elapsed / slot.duration);
+    activeCount += 1;
+  }
+
+  pool.nextSpawnIn -= clampedDt;
+  if (pool.nextSpawnIn <= 0 && freeSlotIndex !== -1 && stars.length > 0) {
+    // Pick a random star that is not already twinkling and well-separated from all active glints
+    const maxAttempts = 24;
+    let chosenIndex = -1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const candidateIdx = Math.floor(rand() * stars.length) % stars.length;
+      if (candidateIdx === pool.lastCompletedIndex && stars.length > 8) continue;
+
+      const candidate = stars[candidateIdx];
+      let tooClose = false;
+      for (let j = 0; j < slots.length; j += 1) {
+        const otherIdx = slots[j].starIndex;
+        if (otherIdx < 0) continue;
+        if (otherIdx === candidateIdx) {
+          tooClose = true;
+          break;
+        }
+        const other = stars[otherIdx];
+        if (
+          other &&
+          toroidalDistance(candidate.x, candidate.y, other.x, other.y) < MIN_TWINKLE_SEPARATION
+        ) {
+          tooClose = true;
+          break;
+        }
+      }
+
+      if (!tooClose) {
+        chosenIndex = candidateIdx;
+        break;
+      }
+    }
+
+    if (chosenIndex !== -1) {
+      const slot = slots[freeSlotIndex];
+      slot.starIndex = chosenIndex;
+      slot.elapsed = 0;
+      slot.duration =
+        TWINKLE_DURATION_MIN_SEC +
+        rand() * (TWINKLE_DURATION_MAX_SEC - TWINKLE_DURATION_MIN_SEC);
+      slot.intensity = 0;
+      // Total glint width ~12px..18px tip-to-tip (half-arm radius 6.0..9.0px)
+      slot.sparkleRadius =
+        TWINKLE_SPARKLE_MIN_RADIUS +
+        rand() * (TWINKLE_SPARKLE_MAX_RADIUS - TWINKLE_SPARKLE_MIN_RADIUS);
+      activeCount += 1;
+    }
+
+    pool.nextSpawnIn =
+      TWINKLE_SPAWN_MIN_SEC + rand() * (TWINKLE_SPAWN_MAX_SEC - TWINKLE_SPAWN_MIN_SEC);
+  } else if (pool.nextSpawnIn <= 0) {
+    // Pool is full — re-check briefly once a slot frees up
+    pool.nextSpawnIn = 0.25;
+  }
+
+  pool.activeCount = activeCount;
+}
+
+// ============================================================================
 // Cursor Spaceship Visibility & Kinematics
 // ============================================================================
 

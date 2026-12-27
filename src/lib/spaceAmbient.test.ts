@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeTwinkleEnvelope,
   createGalaxyStars,
   createInitialCursorShipState,
+  createStarTwinklePool,
   GALAXY_NEBULA_CLOUDS,
   GALAXY_STAR_COUNT,
   getScrollParallaxFactor,
+  MAX_ACTIVE_TWINKLES,
   MAX_DUST_PARTICLES,
+  MIN_TWINKLE_SEPARATION,
   normalizeAngleDelta,
   normalizeParallaxPoint,
   shouldShowCursorShip,
@@ -14,6 +18,12 @@ import {
   stepGalaxyStars,
   stepParallax,
   stepParallaxInPlace,
+  stepStarTwinklePool,
+  toroidalDistance,
+  TWINKLE_DURATION_MAX_SEC,
+  TWINKLE_DURATION_MIN_SEC,
+  TWINKLE_SPARKLE_MAX_RADIUS,
+  TWINKLE_SPARKLE_MIN_RADIUS,
   wrapCanvasCoord,
 } from './spaceAmbient';
 import { DEFAULT_APP_SETTINGS } from './storage';
@@ -97,6 +107,71 @@ test('touch/pointer parallax normalizes coordinates to [-1, 1] and eases smoothl
   }
   assert.ok(Math.abs(current.x) < 0.01);
   assert.ok(Math.abs(current.y) < 0.01);
+});
+
+test('staggered star twinkle pool glints only 2-4 well-spaced random stars at a time with smooth ease-in-out and zero allocations', () => {
+  // Smooth bell curve: 0 at edges, 1 at midpoint, symmetric
+  assert.equal(computeTwinkleEnvelope(0), 0);
+  assert.equal(computeTwinkleEnvelope(1), 0);
+  assert.ok(Math.abs(computeTwinkleEnvelope(0.5) - 1) < 1e-9);
+  assert.ok(Math.abs(computeTwinkleEnvelope(0.25) - computeTwinkleEnvelope(0.75)) < 1e-9);
+
+  // Toroidal distance wraps across edges cleanly
+  assert.ok(Math.abs(toroidalDistance(0.02, 0.5, 0.98, 0.5) - 0.04) < 1e-9);
+
+  const stars = createGalaxyStars(GALAXY_STAR_COUNT, 999);
+  let seed = 1234567;
+  const deterministicRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const pool = createStarTwinklePool(deterministicRand);
+  const initialSlotRefs = pool.slots.slice();
+  let maxSimultaneous = 0;
+  let observedMultiActive = false;
+
+  // Simulate 20 seconds at ~30fps
+  for (let frame = 0; frame < 600; frame += 1) {
+    stepStarTwinklePool(pool, stars, 1 / 30, deterministicRand);
+    assert.ok(pool.activeCount >= 0 && pool.activeCount <= MAX_ACTIVE_TWINKLES);
+    if (pool.activeCount > maxSimultaneous) maxSimultaneous = pool.activeCount;
+    if (pool.activeCount >= 2) observedMultiActive = true;
+
+    // Verify all simultaneously active twinkling stars stay well separated and within spec bounds
+    const activeSlots = pool.slots.filter((s) => s.starIndex >= 0);
+    assert.equal(activeSlots.length, pool.activeCount);
+    for (let i = 0; i < activeSlots.length; i += 1) {
+      const a = activeSlots[i];
+      assert.ok(a.duration >= TWINKLE_DURATION_MIN_SEC && a.duration <= TWINKLE_DURATION_MAX_SEC);
+      assert.ok(
+        a.sparkleRadius >= TWINKLE_SPARKLE_MIN_RADIUS &&
+          a.sparkleRadius <= TWINKLE_SPARKLE_MAX_RADIUS,
+      );
+      for (let j = i + 1; j < activeSlots.length; j += 1) {
+        const b = activeSlots[j];
+        assert.notEqual(a.starIndex, b.starIndex);
+        const dist = toroidalDistance(
+          stars[a.starIndex].x,
+          stars[a.starIndex].y,
+          stars[b.starIndex].x,
+          stars[b.starIndex].y,
+        );
+        assert.ok(
+          dist >= MIN_TWINKLE_SEPARATION,
+          `simultaneous twinkles too close: ${dist} < ${MIN_TWINKLE_SEPARATION}`,
+        );
+      }
+    }
+  }
+
+  assert.equal(observedMultiActive, true, 'should reach 2+ staggered active glints');
+  assert.ok(maxSimultaneous >= 2 && maxSimultaneous <= MAX_ACTIVE_TWINKLES);
+
+  // Confirm zero new slot objects were allocated
+  for (let i = 0; i < MAX_ACTIVE_TWINKLES; i += 1) {
+    assert.strictEqual(pool.slots[i], initialSlotRefs[i]);
+  }
 });
 
 test('cursor spaceship visibility enforces desktop fine pointer, route exclusions, and reduced motion', () => {
