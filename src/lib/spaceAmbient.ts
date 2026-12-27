@@ -128,6 +128,47 @@ export function stepParallaxInPlace(
   current.y += (target.y - current.y) * alpha;
 }
 
+/**
+ * Depth-layered vertical scroll parallax factor:
+ * far stars (depth ~0.2) move ~0.03x, mid (~0.6) ~0.065x, near (depth ~1.0) ~0.10x.
+ */
+export function getScrollParallaxFactor(depth: number): number {
+  const normalizedDepth = Math.min(1, Math.max(0, (depth - 0.2) / 0.8));
+  return 0.03 + normalizedDepth * 0.07;
+}
+
+/**
+ * Wraps any canvas coordinate smoothly into [-margin, span + margin) using true modulo
+ * so long-page scroll offsets never deplete stars at viewport edges.
+ */
+export function wrapCanvasCoord(coord: number, span: number, margin = 24): number {
+  const total = span + margin * 2;
+  if (total <= 0) return 0;
+  const shifted = (coord + margin) % total;
+  return (shifted < 0 ? shifted + total : shifted) - margin;
+}
+
+/**
+ * Normalizes a pointer or touch coordinate within the viewport to [-1, 1] on both axes
+ * and writes into `out` in place (zero per-event allocations when `out` is provided).
+ */
+export function normalizeParallaxPoint(
+  clientX: number,
+  clientY: number,
+  width: number,
+  height: number,
+  out?: ParallaxState,
+): ParallaxState {
+  const nx = width > 0 ? Math.min(1, Math.max(-1, (clientX / width - 0.5) * 2)) : 0;
+  const ny = height > 0 ? Math.min(1, Math.max(-1, (clientY / height - 0.5) * 2)) : 0;
+  if (out) {
+    out.x = nx;
+    out.y = ny;
+    return out;
+  }
+  return { x: nx, y: ny };
+}
+
 // ============================================================================
 // Cursor Spaceship Visibility & Kinematics
 // ============================================================================

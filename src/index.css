@@ -19,7 +19,7 @@
   --duration-micro: 180ms;
   --duration-panel: 280ms;
   --duration-sweep: 520ms;
-  --duration-ripple: 420ms;
+  --duration-ripple: 520ms;
   --duration-reveal: 300ms;
 
   /* Locked pure monochrome sweep transition palette */
@@ -324,17 +324,17 @@
   transform: scale(1.15);
 }
 
-/* Subtle GPU-only (transform + opacity) soft feathered click/tap ripple (420ms ease-out, peak opacity 0.16) */
+/* Balanced GPU-only (transform + opacity) click/tap ripple (520ms ease-out, peak opacity 0.34) */
 @keyframes radial-lens-ring {
   0% {
     opacity: 0;
-    transform: translate3d(-50%, -50%, 0) scale(0.2);
+    transform: translate3d(-50%, -50%, 0) scale(0.18);
   }
-  18% {
+  16% {
+    opacity: 0.34;
+  }
+  58% {
     opacity: 0.16;
-  }
-  55% {
-    opacity: 0.09;
   }
   100% {
     opacity: 0;
@@ -363,20 +363,22 @@
 }
 
 .animate-radial-ring {
+  border: 1px solid rgba(255, 255, 255, 0.85);
   background: radial-gradient(
     circle,
-    rgba(255, 255, 255, 0.92) 0%,
-    rgba(255, 255, 255, 0.48) 38%,
-    rgba(255, 255, 255, 0.14) 70%,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.12) 55%,
+    rgba(255, 255, 255, 0.03) 84%,
     rgba(255, 255, 255, 0) 100%
   );
+  box-shadow: inset 0 0 12px rgba(255, 255, 255, 0.18);
   will-change: transform, opacity;
-  animation: radial-lens-ring var(--duration-ripple) ease-out forwards;
+  animation: radial-lens-ring var(--duration-ripple) var(--ease-out-lockin) forwards;
 }
 
 .animate-radial-veil {
   will-change: opacity;
-  animation: radial-lens-veil var(--duration-ripple) ease-out forwards;
+  animation: radial-lens-veil var(--duration-ripple) var(--ease-out-lockin) forwards;
 }
 
 .animate-view-reveal {
