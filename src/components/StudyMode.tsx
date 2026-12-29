@@ -29,6 +29,10 @@ import {
 } from '../lib/motion';
 import { SUBJECT_MAP, getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { ambientAudio } from '../lib/ambientAudio';
+import {
+  buildStudyNotificationPayload,
+  studyNotificationBridge,
+} from '../lib/studyNotificationBridge';
 import { formatTimerClock, getColomboDateKey } from '../lib/time';
 import {
   changeStudyPresetWallClock,
@@ -182,6 +186,9 @@ export function StudyMode({
   timerSnapshotRef.current = timerSnapshot;
   const lastRenderedKeyRef = useRef<string>('');
   const snapshotClearedRef = useRef<boolean>(false);
+  const notificationStartedRef = useRef<boolean>(false);
+  const notificationDismissedRef = useRef<boolean>(false);
+  const lastNotificationSessionIdRef = useRef<string>(timerSnapshot.sessionStartedAtIso);
 
   const intentionInputRef = useRef<HTMLInputElement | null>(null);
   const quickNoteInputRef = useRef<HTMLInputElement | null>(null);
@@ -442,6 +449,9 @@ export function StudyMode({
     (sourceEl: Element | null) => {
       ambientAudio.stopAll();
       snapshotClearedRef.current = true;
+      notificationStartedRef.current = false;
+      notificationDismissedRef.current = false;
+      void studyNotificationBridge.stop();
       if (persistSnapshot) {
         clearActiveStudyTimerSnapshot();
       }
@@ -460,6 +470,9 @@ export function StudyMode({
       const finalElapsedWorkSeconds = Math.floor(finalEval.elapsedWorkMs / 1000);
 
       snapshotClearedRef.current = true;
+      notificationStartedRef.current = false;
+      notificationDismissedRef.current = false;
+      void studyNotificationBridge.stop();
       if (persistSnapshot) {
         clearActiveStudyTimerSnapshot();
       }
@@ -500,6 +513,91 @@ export function StudyMode({
     },
     [onFinishSession, persistSnapshot, subject],
   );
+
+  // Sync silent native Android Study / Focus Live Update notification on structural timer transitions
+  useEffect(() => {
+    if (snapshotClearedRef.current) return;
+    const snap = timerSnapshotRef.current;
+    if (snap.sessionStartedAtIso !== lastNotificationSessionIdRef.current) {
+      lastNotificationSessionIdRef.current = snap.sessionStartedAtIso;
+      notificationStartedRef.current = false;
+      notificationDismissedRef.current = false;
+    }
+
+    const hasSessionActivity =
+      snap.isRunning || snap.accumulatedMs > 0 || snap.accumulatedWorkMs > 0;
+    if (!hasSessionActivity || notificationDismissedRef.current) {
+      return;
+    }
+
+    const now = Date.now();
+    const currentCfg = PRESET_CONFIG[snap.preset];
+    const evalClock = evaluateStudyWallClock(snap, currentCfg, now);
+    const activeUnit = units.find((u) => u.id === snap.unitId) ?? null;
+    const payload = buildStudyNotificationPayload({
+      sessionId: snap.sessionStartedAtIso,
+      subjectName: meta.name,
+      unitCodeLabel: activeUnit ? getUnitCodeLabel(activeUnit) : null,
+      presetLabel: currentCfg.label,
+      phase: snap.phase,
+      isRunning: snap.isRunning,
+      elapsedWorkMs: evalClock.elapsedWorkMs,
+      phaseElapsedMs: evalClock.phaseElapsedMs,
+      targetDurationMs: snap.targetDurationMs,
+      nowMs: now,
+    });
+
+    if (!notificationStartedRef.current) {
+      if (snap.isRunning) {
+        notificationStartedRef.current = true;
+        void studyNotificationBridge.start(payload);
+      }
+      return;
+    }
+
+    if (snap.isRunning) {
+      void studyNotificationBridge.resume(payload);
+    } else {
+      void studyNotificationBridge.pause(payload);
+    }
+  }, [
+    meta.name,
+    timerSnapshot.accumulatedMs,
+    timerSnapshot.accumulatedWorkMs,
+    timerSnapshot.isRunning,
+    timerSnapshot.phase,
+    timerSnapshot.preset,
+    timerSnapshot.sessionStartedAtIso,
+    timerSnapshot.startedAt,
+    timerSnapshot.targetDurationMs,
+    timerSnapshot.unitId,
+    units,
+  ]);
+
+  // Listen for Pause / Resume / Finish / Dismiss actions from native Android notification shade
+  useEffect(() => {
+    return studyNotificationBridge.addActionListener((event) => {
+      if (event.action === 'dismissed') {
+        notificationDismissedRef.current = true;
+        return;
+      }
+      if (event.action === 'pause') {
+        if (timerSnapshotRef.current.isRunning) {
+          handleToggleRunning();
+        }
+        return;
+      }
+      if (event.action === 'resume') {
+        if (!timerSnapshotRef.current.isRunning) {
+          handleToggleRunning();
+        }
+        return;
+      }
+      if (event.action === 'finish') {
+        handleCommitSession(null);
+      }
+    });
+  }, [handleCommitSession, handleToggleRunning]);
 
   // Keyboard shortcuts: Space, M, F, S, L, N, Esc
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight,
+  Bell,
   CalendarRange,
   History,
   Music2,
@@ -29,7 +30,14 @@ import {
   shouldShowSpotifyConnectBanner,
 } from '../lib/spotify';
 import { sanitizeHomeCardOrder } from '../lib/storage';
+import {
+  resolveLiveStudyNotificationBanner,
+  studyNotificationBridge,
+  type StudyNotificationStatus,
+} from '../lib/studyNotificationBridge';
 import { computeSubjectCoverage } from '../lib/syllabusProgress';
+import { subscribeToAppResume } from '../lib/wallClockTimer';
+import { isCapacitorAndroid } from '../lib/widgetBridge';
 import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   HomeCardSectionId,
@@ -111,6 +119,10 @@ export function HomeDashboard({
   // Session-only dismiss state (no localStorage — reappears on next page reload)
   const [androidBannerDismissed, setAndroidBannerDismissed] = useState<boolean>(false);
   const [androidBannerEligible] = useState<boolean>(() => isAndroidWebEnvironment());
+  // Native Android APK-only live study notification banner (session-only dismiss via React state)
+  const [isAndroidApk] = useState<boolean>(() => isCapacitorAndroid());
+  const [liveNotifBannerDismissed, setLiveNotifBannerDismissed] = useState<boolean>(false);
+  const [liveNotifStatus, setLiveNotifStatus] = useState<StudyNotificationStatus | null>(null);
   const [analyticsMonth, setAnalyticsMonth] = useState<YearMonth>(() =>
     getColomboCurrentYearMonth(),
   );
@@ -133,11 +145,34 @@ export function HomeDashboard({
     };
   }, []);
 
+  // Native Android APK only: check live study notification permission/promotion status & re-check on resume
+  useEffect(() => {
+    if (!isAndroidApk || isDemoMode) return;
+    let active = true;
+    const refreshStatus = () => {
+      void studyNotificationBridge.getStatus().then((res) => {
+        if (active) setLiveNotifStatus(res);
+      });
+    };
+    refreshStatus();
+    const unsubscribeResume = subscribeToAppResume(refreshStatus);
+    return () => {
+      active = false;
+      unsubscribeResume();
+    };
+  }, [isAndroidApk, isDemoMode]);
+
   const daysLeft = getDaysUntilExam(PERMANENT_EXAM_DATE);
   const colomboStamp = getColomboDisplayStamp();
   const showSpotifyBanner =
     !isDemoMode && shouldShowSpotifyConnectBanner(spotifyTier, spotifyBannerDismissed);
   const showAndroidApkBanner = androidBannerEligible && !androidBannerDismissed;
+  const liveNotifBanner = resolveLiveStudyNotificationBanner({
+    isAndroidApk,
+    isDemoMode,
+    dismissed: liveNotifBannerDismissed,
+    status: liveNotifStatus,
+  });
 
   const todayBreakdown = useMemo(
     () => computeDailyStudyBreakdown(sessions, todayDateKey),
@@ -362,6 +397,55 @@ export function HomeDashboard({
               onClick={() => setAndroidBannerDismissed(true)}
               aria-label="Dismiss native Android app banner"
               data-testid="home-android-apk-dismiss-btn"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#71717A] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact dismissible Enable Live Study Notifications banner (native Android APK only; hidden on web/PWA/desktop & Demo Mode) */}
+      {liveNotifBanner.visible && liveNotifBanner.action && (
+        <div
+          role="region"
+          aria-label="Enable Live Study Notifications"
+          data-testid="home-live-notif-banner"
+          className={`mx-auto flex w-full max-w-3xl items-center justify-between gap-3 rounded-xl border border-white/15 bg-[#0A0A0E] px-4 py-2 ${
+            showSpotifyBanner || showAndroidApkBanner ? 'mt-2.5' : 'mt-4'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Bell className="h-4 w-4 shrink-0 text-[#A1A1AA]" aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold leading-snug text-white">
+                {liveNotifBanner.title}
+              </p>
+              <p className="truncate text-[11px] leading-snug text-[#A1A1AA]">
+                {liveNotifBanner.subtext}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="home-live-notif-enable-btn"
+              onClick={() => {
+                if (liveNotifBanner.action === 'openNotificationSettings') {
+                  void studyNotificationBridge.openNotificationSettings();
+                } else {
+                  void studyNotificationBridge.openPromotionSettings();
+                }
+              }}
+              className="inline-flex h-7 items-center justify-center rounded-full bg-white px-3.5 text-xs font-semibold text-[#0A0A0C] whitespace-nowrap transition-colors duration-[180ms] hover:bg-[#E4E4E7]"
+            >
+              Enable
+            </button>
+            <button
+              type="button"
+              onClick={() => setLiveNotifBannerDismissed(true)}
+              aria-label="Dismiss live study notification banner"
+              data-testid="home-live-notif-dismiss-btn"
               className="flex h-7 w-7 items-center justify-center rounded-full text-[#71717A] transition-colors duration-[180ms] hover:bg-white/[0.08] hover:text-white"
             >
               <X className="h-3.5 w-3.5" />

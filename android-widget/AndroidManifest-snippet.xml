@@ -2,6 +2,8 @@
   Add inside <manifest> (NO geolocation, camera, or microphone permissions):
 -->
 <uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
 <!--
   Add inside <application> in android/app/src/main/AndroidManifest.xml:
@@ -17,3 +19,7 @@
         android:name="android.appwidget.provider"
         android:resource="@xml/lockin_widget_info" />
 </receiver>
+
+<receiver
+    android:name=".StudyNotificationActionReceiver"
+    android:exported="false" />

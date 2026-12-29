@@ -97,14 +97,21 @@ jobs:
           node -e '
             const fs = require("fs");
 
-            // 1. Patch AndroidManifest.xml cleanly (INTERNET permission + LockInWidgetProvider receiver)
+            // 1. Patch AndroidManifest.xml cleanly (permissions + LockInWidgetProvider + StudyNotificationActionReceiver)
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let manifest = fs.readFileSync(manifestPath, "utf8");
-            if (!manifest.includes("android.permission.INTERNET")) {
-              manifest = manifest.replace(
-                "<application",
-                "    <uses-permission android:name=\"android.permission.INTERNET\" />\n\n    <application"
-              );
+            const requiredPermissions = [
+              "android.permission.INTERNET",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.POST_PROMOTED_NOTIFICATIONS"
+            ];
+            for (const perm of requiredPermissions) {
+              if (!manifest.includes(perm)) {
+                manifest = manifest.replace(
+                  "<application",
+                  `    <uses-permission android:name="${perm}" />\n\n    <application`
+                );
+              }
             }
             if (!manifest.includes("LockInWidgetProvider")) {
               const receiverBlock = [
@@ -122,6 +129,15 @@ jobs:
                 "    </application>"
               ].join("\n");
               manifest = manifest.replace("</application>", receiverBlock);
+            }
+            if (!manifest.includes("StudyNotificationActionReceiver")) {
+              const studyReceiverBlock = [
+                "        <receiver",
+                "            android:name=\".StudyNotificationActionReceiver\"",
+                "            android:exported=\"false\" />",
+                "    </application>"
+              ].join("\n");
+              manifest = manifest.replace("</application>", studyReceiverBlock);
             }
             fs.writeFileSync(manifestPath, manifest);
 

@@ -37,6 +37,13 @@ import {
   reorderHomeCardSection,
   sanitizeHomeCardOrder,
 } from '../lib/storage';
+import {
+  resolveLiveStudyNotificationRowState,
+  studyNotificationBridge,
+  type StudyNotificationStatus,
+} from '../lib/studyNotificationBridge';
+import { subscribeToAppResume } from '../lib/wallClockTimer';
+import { isCapacitorAndroid } from '../lib/widgetBridge';
 import type {
   AppSettings,
   HomeCardSectionId,
@@ -100,6 +107,8 @@ export function SettingsModal({
   const [playlistError, setPlaylistError] = useState<string | null>(null);
   const [widgetAction, setWidgetAction] = useState<'refresh' | null>(null);
   const [widgetNotice, setWidgetNotice] = useState<string | null>(null);
+  const isAndroidApk = isCapacitorAndroid();
+  const [liveNotifStatus, setLiveNotifStatus] = useState<StudyNotificationStatus | null>(null);
   const activeDisplayName = isDemoMode ? (demoDisplayName ?? 'Demo') : (supabaseAuth.displayName ?? '');
   const [nameInput, setNameInput] = useState<string>(activeDisplayName);
   const [nameSaving, setNameSaving] = useState(false);
@@ -117,6 +126,22 @@ export function SettingsModal({
       setNameInput(activeDisplayName);
     }
   }, [activeDisplayName, onInstallModalOpenChange, open]);
+
+  useEffect(() => {
+    if (!open || !isAndroidApk || isDemoMode) return;
+    let active = true;
+    const refreshStatus = () => {
+      void studyNotificationBridge.getStatus().then((res) => {
+        if (active) setLiveNotifStatus(res);
+      });
+    };
+    refreshStatus();
+    const unsubscribeResume = subscribeToAppResume(refreshStatus);
+    return () => {
+      active = false;
+      unsubscribeResume();
+    };
+  }, [isAndroidApk, isDemoMode, open]);
 
   const handleSaveDisplayName = async (e: FormEvent) => {
     e.preventDefault();
@@ -982,6 +1007,56 @@ export function SettingsModal({
                           </div>
                         )}
                       </div>
+
+                      {isAndroidApk && liveNotifStatus && (() => {
+                        const rowState = resolveLiveStudyNotificationRowState(liveNotifStatus);
+                        return (
+                          <div
+                            data-testid="settings-android-live-notification-row"
+                            className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                aria-hidden="true"
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  rowState.isActive ? 'bg-white' : 'bg-[#52525B]'
+                                }`}
+                              />
+                              <p className="truncate text-xs font-medium text-white">
+                                Live Study Notification ·{' '}
+                                <span
+                                  className={`font-normal ${
+                                    rowState.statusLabel === 'Off'
+                                      ? 'text-[#71717A]'
+                                      : rowState.statusLabel === 'On'
+                                        ? 'text-[#D4D4D8]'
+                                        : 'text-[#A1A1AA]'
+                                  }`}
+                                >
+                                  {rowState.statusLabel}
+                                </span>
+                              </p>
+                            </div>
+
+                            {rowState.actionLabel && rowState.action && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (rowState.action === 'openNotificationSettings') {
+                                    void studyNotificationBridge.openNotificationSettings();
+                                  } else {
+                                    void studyNotificationBridge.openPromotionSettings();
+                                  }
+                                }}
+                                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-[11px] font-medium text-[#D4D4D8] transition-colors duration-[180ms] hover:border-white/25 hover:text-white"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                <span>{rowState.actionLabel}</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </>
