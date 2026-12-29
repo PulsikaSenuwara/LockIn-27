@@ -31,7 +31,9 @@ import { SUBJECT_MAP, getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '
 import { ambientAudio } from '../lib/ambientAudio';
 import {
   buildStudyNotificationPayload,
+  reconcileStudySnapshotFromNativeAction,
   studyNotificationBridge,
+  type StudyNotificationActionEvent,
 } from '../lib/studyNotificationBridge';
 import { formatTimerClock, getColomboDateKey } from '../lib/time';
 import {
@@ -182,6 +184,8 @@ export function StudyMode({
   const [quickNoteSaved, setQuickNoteSaved] = useState(false);
   const [showExitPrompt, setShowExitPrompt] = useState(false);
 
+  const [nativeSyncReady, setNativeSyncReady] = useState(false);
+
   const timerSnapshotRef = useRef<ActiveStudyTimerSnapshot>(timerSnapshot);
   timerSnapshotRef.current = timerSnapshot;
   const lastRenderedKeyRef = useRef<string>('');
@@ -189,6 +193,8 @@ export function StudyMode({
   const notificationStartedRef = useRef<boolean>(false);
   const notificationDismissedRef = useRef<boolean>(false);
   const lastNotificationSessionIdRef = useRef<string>(timerSnapshot.sessionStartedAtIso);
+  const lastProcessedActionAtMsRef = useRef<number>(0);
+  const suppressNextNotificationSyncRef = useRef<boolean>(false);
 
   const intentionInputRef = useRef<HTMLInputElement | null>(null);
   const quickNoteInputRef = useRef<HTMLInputElement | null>(null);
@@ -516,7 +522,11 @@ export function StudyMode({
 
   // Sync silent native Android Study / Focus Live Update notification on structural timer transitions
   useEffect(() => {
-    if (snapshotClearedRef.current) return;
+    if (!nativeSyncReady || snapshotClearedRef.current) return;
+    if (suppressNextNotificationSyncRef.current) {
+      suppressNextNotificationSyncRef.current = false;
+      return;
+    }
     const snap = timerSnapshotRef.current;
     if (snap.sessionStartedAtIso !== lastNotificationSessionIdRef.current) {
       lastNotificationSessionIdRef.current = snap.sessionStartedAtIso;
@@ -535,6 +545,7 @@ export function StudyMode({
     const evalClock = evaluateStudyWallClock(snap, currentCfg, now);
     const payload = buildStudyNotificationPayload({
       sessionId: snap.sessionStartedAtIso,
+      subject,
       subjectName: meta.name,
       presetLabel: currentCfg.label,
       phase: snap.phase,
@@ -561,6 +572,8 @@ export function StudyMode({
     }
   }, [
     meta.name,
+    nativeSyncReady,
+    subject,
     timerSnapshot.accumulatedMs,
     timerSnapshot.accumulatedWorkMs,
     timerSnapshot.completedOnce,
@@ -572,30 +585,103 @@ export function StudyMode({
     timerSnapshot.targetDurationMs,
   ]);
 
-  // Listen for Pause / Resume / Finish / Dismiss actions from native Android notification shade
-  useEffect(() => {
-    return studyNotificationBridge.addActionListener((event) => {
+  // Reconcile native notification actions (both live events and queued SharedPreferences actions)
+  const applyNativeNotificationAction = useCallback(
+    (event: StudyNotificationActionEvent) => {
+      if (
+        typeof event.actionAtMs === 'number' &&
+        Number.isFinite(event.actionAtMs) &&
+        event.actionAtMs > 0
+      ) {
+        if (event.actionAtMs <= lastProcessedActionAtMsRef.current) {
+          return;
+        }
+        lastProcessedActionAtMsRef.current = event.actionAtMs;
+      }
+
       if (event.action === 'dismissed') {
         notificationDismissedRef.current = true;
         return;
       }
-      if (event.action === 'pause') {
-        if (timerSnapshotRef.current.isRunning) {
-          handleToggleRunning();
+
+      const current = timerSnapshotRef.current;
+      const currentCfg = PRESET_CONFIG[current.preset];
+      const now = Date.now();
+
+      if (event.action === 'pause' || event.action === 'resume') {
+        const reconciled = reconcileStudySnapshotFromNativeAction(
+          current,
+          currentCfg,
+          event,
+          now,
+        );
+        notificationStartedRef.current = true;
+        notificationDismissedRef.current = false;
+        snapshotClearedRef.current = false;
+        if (reconciled !== current) {
+          suppressNextNotificationSyncRef.current = true;
+          timerSnapshotRef.current = reconciled;
+          setTimerSnapshot(reconciled);
+          setClockNowMs(now);
+          flushStudySnapshot(reconciled);
         }
         return;
       }
-      if (event.action === 'resume') {
-        if (!timerSnapshotRef.current.isRunning) {
-          handleToggleRunning();
-        }
-        return;
-      }
+
       if (event.action === 'finish') {
+        const reconciled = reconcileStudySnapshotFromNativeAction(
+          current,
+          currentCfg,
+          event,
+          now,
+        );
+        if (reconciled !== current) {
+          timerSnapshotRef.current = reconciled;
+          flushStudySnapshot(reconciled);
+        }
         handleCommitSession(null);
       }
+    },
+    [flushStudySnapshot, handleCommitSession],
+  );
+
+  // Listen for live Pause / Resume / Finish / Dismiss actions AND reconcile any queued actions
+  // captured natively while the Android WebView was backgrounded, locked, or killed.
+  useEffect(() => {
+    let active = true;
+
+    const syncPendingNativeAction = async () => {
+      const pending = await studyNotificationBridge.consumePendingAction();
+      if (!active) return;
+      if (pending) {
+        applyNativeNotificationAction(pending);
+      }
+    };
+
+    void syncPendingNativeAction().finally(() => {
+      if (active) {
+        setNativeSyncReady(true);
+      }
     });
-  }, [handleCommitSession, handleToggleRunning]);
+
+    const unsubscribeAction = studyNotificationBridge.addActionListener((event) => {
+      if (!active) return;
+      applyNativeNotificationAction(event);
+      if (event.actionAtMs) {
+        void studyNotificationBridge.consumePendingAction();
+      }
+    });
+
+    const unsubscribeResume = subscribeToAppResume(() => {
+      void syncPendingNativeAction();
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAction();
+      unsubscribeResume();
+    };
+  }, [applyNativeNotificationAction]);
 
   // Keyboard shortcuts: Space, M, F, S, L, N, Esc
   useEffect(() => {

@@ -1,5 +1,12 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { formatTimerClock } from './time';
+import {
+  getStudyPhaseTargetMs,
+  MAX_WALL_CLOCK_MS,
+  toggleStudyWallClock,
+  type ActiveStudyTimerSnapshot,
+  type StudyPresetTiming,
+} from './wallClockTimer';
 import { isCapacitorAndroid } from './widgetBridge';
 
 export type StudyNotificationMode = 'stopwatch' | 'countdown';
@@ -12,9 +19,13 @@ export type StudyNotificationActionType =
 
 export interface StudyNotificationPayload {
   sessionId: string;
+  subject?: string;
   title: string;
   text: string;
-  shortLabel: string;
+  /** Running label preserved natively so Lock Screen Resume restores exact running text */
+  modeLabel?: string;
+  /** Omitted while running so Android 16 / One UI 8 displays the live chronometer; "Paused" or "Done" when not ticking */
+  shortLabel?: string;
   mode: StudyNotificationMode;
   isPaused: boolean;
   startTimeMs: number;
@@ -55,8 +66,19 @@ export interface StudyNotificationOpenSettingsResult {
 
 export interface StudyNotificationActionEvent {
   action: StudyNotificationActionType;
+  actionAtMs?: number;
   sessionId?: string;
   openTarget?: string;
+  isPaused?: boolean;
+  isCountdown?: boolean;
+  remainingMs?: number;
+  elapsedMs?: number;
+  targetEndMs?: number;
+  startTimeMs?: number;
+}
+
+export interface PendingStudyNotificationAction extends StudyNotificationActionEvent {
+  actionAtMs: number;
 }
 
 export interface LiveStudyNotificationRowState {
@@ -73,12 +95,26 @@ export interface LiveStudyNotificationBannerState {
   action: 'openNotificationSettings' | 'openPromotionSettings' | null;
 }
 
+interface StudyNotificationPendingActionResponse {
+  hasPending?: boolean;
+  action?: string;
+  actionAtMs?: number;
+  sessionId?: string;
+  isPaused?: boolean;
+  isCountdown?: boolean;
+  remainingMs?: number;
+  elapsedMs?: number;
+  targetEndMs?: number;
+  startTimeMs?: number;
+}
+
 interface StudyNotificationNativePlugin {
   start(options: StudyNotificationPayload): Promise<StudyNotificationPostResult>;
   pause(options: StudyNotificationPayload): Promise<StudyNotificationPostResult>;
   resume(options: StudyNotificationPayload): Promise<StudyNotificationPostResult>;
   stop(): Promise<{ stopped: boolean }>;
   consumePendingOpenTarget(): Promise<{ openTarget: string | null }>;
+  consumePendingAction(): Promise<StudyNotificationPendingActionResponse>;
   getStatus(): Promise<Partial<StudyNotificationStatus>>;
   checkPromotionSupport(): Promise<StudyNotificationPromotionSupport>;
   openNotificationSettings(): Promise<StudyNotificationOpenSettingsResult>;
@@ -208,6 +244,7 @@ export function resolveLiveStudyNotificationBanner(input: {
 
 export interface BuildStudyNotificationPayloadInput {
   sessionId: string;
+  subject?: string;
   subjectName: string;
   presetLabel: string;
   phase: 'work' | 'break';
@@ -229,23 +266,6 @@ function formatCompactPhaseLabel(presetLabel: string, phase: 'work' | 'break'): 
 }
 
 /**
- * Derives a compact (< 7 chars) status-bar chip label for Android 16 shortCriticalText.
- */
-export function deriveStudyShortCriticalLabel(
-  subjectName: string,
-  phase: 'work' | 'break',
-): string {
-  if (phase === 'break') return 'BREAK';
-  const lower = subjectName.trim().toLowerCase();
-  if (lower.startsWith('bio')) return 'BIO';
-  if (lower.startsWith('chem')) return 'CHEM';
-  if (lower.startsWith('phys')) return 'PHYS';
-  const cleaned = subjectName.trim().toUpperCase();
-  if (!cleaned) return 'LOCK';
-  return cleaned.slice(0, 6).trim() || 'LOCK';
-}
-
-/**
  * Pure helper that converts LockIn 27's Date.now()-backed timer state into a concise,
  * Android 16 Live Updates-compatible notification payload using exact epoch milliseconds.
  */
@@ -258,9 +278,10 @@ export function buildStudyNotificationPayload(
   const isCountdown = input.targetDurationMs !== null && input.targetDurationMs > 0;
   const mode: StudyNotificationMode = isCountdown ? 'countdown' : 'stopwatch';
 
-  const cleanSubject = input.subjectName.trim().replace(/[\s\-–—]+$/, '') || 'LockIn 27';
+  const cleanSubject = input.subjectName.trim().replace(/[\s\-–—·]+$/, '') || 'LockIn 27';
   const phaseLabel = formatCompactPhaseLabel(input.presetLabel, input.phase);
-  const shortLabel = deriveStudyShortCriticalLabel(cleanSubject, input.phase);
+  const modeLabel =
+    input.phase === 'break' ? 'Break · In progress' : `${phaseLabel} · Locked in`;
 
   // Exact epoch ms: startTimeMs is always <= nowMs; targetEndMs = nowMs + remainingMs
   const startTimeMs = Math.min(nowMs, Math.max(0, nowMs - safeElapsedWorkMs));
@@ -271,35 +292,214 @@ export function buildStudyNotificationPayload(
   const countdownReachedZero = isCountdown && remainingMs <= 1000;
 
   let text: string;
+  let isTimeUp = false;
   if (countdownReachedZero && (input.completedOnce || input.isRunning)) {
     text = "Time's up";
+    isTimeUp = true;
   } else if (input.isRunning) {
-    text = input.phase === 'break' ? 'Break · In progress' : `${phaseLabel} · Locked in`;
+    text = modeLabel;
   } else if (isCountdown) {
     const targetSec = Math.floor(input.targetDurationMs! / 1000);
     const elapsedSec = Math.floor(safePhaseElapsedMs / 1000);
     const displayRemainingSec = Math.max(0, targetSec - elapsedSec);
-    text =
-      displayRemainingSec <= 0 && input.completedOnce
-        ? "Time's up"
-        : `Paused · ${formatTimerClock(displayRemainingSec)}`;
+    if (displayRemainingSec <= 0 && input.completedOnce) {
+      text = "Time's up";
+      isTimeUp = true;
+    } else {
+      text = `Paused · ${formatTimerClock(displayRemainingSec)}`;
+    }
   } else {
     const elapsedSec = Math.floor(safeElapsedWorkMs / 1000);
     text = `Paused · ${formatTimerClock(elapsedSec)}`;
   }
 
-  return {
+  const isPaused = !input.isRunning || countdownReachedZero;
+  // Omit shortLabel while ticking so Android 16 / One UI 8 displays the live chronometer in the pill
+  const shortLabel = isPaused ? (isTimeUp ? 'Done' : 'Paused') : undefined;
+
+  const payload: StudyNotificationPayload = {
     sessionId: input.sessionId,
+    subject: input.subject,
     title: cleanSubject,
     text,
-    shortLabel,
+    modeLabel,
     mode,
-    isPaused: !input.isRunning || countdownReachedZero,
+    isPaused,
     startTimeMs,
     targetEndMs,
     startedAtEpochMs: startTimeMs,
     endTimeEpochMs: targetEndMs,
   };
+  if (shortLabel !== undefined) {
+    payload.shortLabel = shortLabel;
+  }
+  return payload;
+}
+
+const VALID_NOTIFICATION_ACTIONS = new Set<StudyNotificationActionType>([
+  'pause',
+  'resume',
+  'finish',
+  'dismissed',
+  'open_study',
+]);
+
+function isFiniteNonNegative(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0;
+}
+
+function isFinitePositive(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0;
+}
+
+/**
+ * Pure reconciler that aligns LockIn 27's wall-clock ActiveStudyTimerSnapshot with
+ * native-first Pause / Resume / Finish timestamps executed by StudyNotificationActionReceiver
+ * while the Android WebView was backgrounded or frozen.
+ *
+ * Never credits paused background minutes, never drifts from the native chronometer,
+ * and safely ignores stale events belonging to a different sessionId.
+ */
+export function reconcileStudySnapshotFromNativeAction(
+  snapshot: ActiveStudyTimerSnapshot,
+  presetCfg: StudyPresetTiming,
+  event: StudyNotificationActionEvent,
+  nowMs: number = Date.now(),
+): ActiveStudyTimerSnapshot {
+  if (
+    event.sessionId &&
+    event.sessionId.trim().length > 0 &&
+    event.sessionId !== snapshot.sessionStartedAtIso
+  ) {
+    return snapshot;
+  }
+
+  if (event.action !== 'pause' && event.action !== 'resume' && event.action !== 'finish') {
+    return snapshot;
+  }
+
+  const eventTime = isFinitePositive(event.actionAtMs)
+    ? Math.round(event.actionAtMs)
+    : Math.round(nowMs);
+  const targetMs = snapshot.targetDurationMs ?? getStudyPhaseTargetMs(snapshot.phase, presetCfg);
+  const isCountdownSnapshot = targetMs !== null && targetMs > 0;
+
+  if (event.action === 'pause' || event.action === 'finish') {
+    if (isCountdownSnapshot && event.isCountdown === true && isFiniteNonNegative(event.remainingMs)) {
+      const clampedRemaining = Math.min(targetMs, Math.max(0, Math.round(event.remainingMs)));
+      const nextPhaseElapsedMs = Math.min(
+        MAX_WALL_CLOCK_MS,
+        Math.max(0, targetMs - clampedRemaining),
+      );
+      const phaseWorkDelta = Math.max(0, nextPhaseElapsedMs - snapshot.accumulatedMs);
+      const nextAccumulatedWorkMs =
+        snapshot.phase === 'work'
+          ? Math.min(MAX_WALL_CLOCK_MS, snapshot.accumulatedWorkMs + phaseWorkDelta)
+          : snapshot.accumulatedWorkMs;
+      const reachedZero = clampedRemaining <= 0 && presetCfg.breakSeconds === 0;
+
+      return {
+        ...snapshot,
+        startedAt: null,
+        accumulatedMs: nextPhaseElapsedMs,
+        accumulatedWorkMs: nextAccumulatedWorkMs,
+        targetDurationMs: targetMs,
+        isRunning: false,
+        completedOnce: snapshot.completedOnce || reachedZero,
+        updatedAt: eventTime,
+      };
+    }
+
+    if (!isCountdownSnapshot && event.isCountdown === false && isFiniteNonNegative(event.elapsedMs)) {
+      const nextElapsedMs = Math.min(MAX_WALL_CLOCK_MS, Math.max(0, Math.round(event.elapsedMs)));
+      const nextAccumulatedWorkMs =
+        snapshot.phase === 'work'
+          ? Math.max(snapshot.accumulatedWorkMs, nextElapsedMs)
+          : snapshot.accumulatedWorkMs;
+
+      return {
+        ...snapshot,
+        startedAt: null,
+        accumulatedMs: nextElapsedMs,
+        accumulatedWorkMs: nextAccumulatedWorkMs,
+        targetDurationMs: null,
+        isRunning: false,
+        updatedAt: eventTime,
+      };
+    }
+
+    // Fallback when native numeric fields are unavailable
+    if (snapshot.isRunning) {
+      return toggleStudyWallClock(snapshot, presetCfg, eventTime);
+    }
+    return snapshot;
+  }
+
+  // event.action === 'resume'
+  if (
+    isCountdownSnapshot &&
+    event.isCountdown === true &&
+    (isFinitePositive(event.targetEndMs) || isFiniteNonNegative(event.remainingMs))
+  ) {
+    const remainingAtAction = isFinitePositive(event.targetEndMs)
+      ? Math.max(0, Math.round(event.targetEndMs) - eventTime)
+      : Math.max(0, Math.round(event.remainingMs!));
+    const clampedRemaining = Math.min(targetMs, remainingAtAction);
+    const phaseElapsedAtAction = Math.min(
+      MAX_WALL_CLOCK_MS,
+      Math.max(0, targetMs - clampedRemaining),
+    );
+    const phaseWorkDelta = Math.max(0, phaseElapsedAtAction - snapshot.accumulatedMs);
+    const nextAccumulatedWorkMs =
+      snapshot.phase === 'work'
+        ? Math.min(MAX_WALL_CLOCK_MS, snapshot.accumulatedWorkMs + phaseWorkDelta)
+        : snapshot.accumulatedWorkMs;
+    const isEffectivelyPaused = event.isPaused === true || clampedRemaining <= 0;
+
+    return {
+      ...snapshot,
+      startedAt: isEffectivelyPaused ? null : eventTime,
+      accumulatedMs: phaseElapsedAtAction,
+      accumulatedWorkMs: nextAccumulatedWorkMs,
+      targetDurationMs: targetMs,
+      isRunning: !isEffectivelyPaused,
+      completedOnce: isEffectivelyPaused
+        ? snapshot.completedOnce || (clampedRemaining <= 0 && presetCfg.breakSeconds === 0)
+        : false,
+      updatedAt: eventTime,
+    };
+  }
+
+  if (
+    !isCountdownSnapshot &&
+    event.isCountdown === false &&
+    (isFinitePositive(event.startTimeMs) || isFiniteNonNegative(event.elapsedMs))
+  ) {
+    const elapsedAtAction = isFinitePositive(event.startTimeMs)
+      ? Math.min(MAX_WALL_CLOCK_MS, Math.max(0, eventTime - Math.round(event.startTimeMs)))
+      : Math.min(MAX_WALL_CLOCK_MS, Math.max(0, Math.round(event.elapsedMs!)));
+    const nextAccumulatedWorkMs =
+      snapshot.phase === 'work'
+        ? Math.max(snapshot.accumulatedWorkMs, elapsedAtAction)
+        : snapshot.accumulatedWorkMs;
+    const isEffectivelyPaused = event.isPaused === true;
+
+    return {
+      ...snapshot,
+      startedAt: isEffectivelyPaused ? null : eventTime,
+      accumulatedMs: elapsedAtAction,
+      accumulatedWorkMs: nextAccumulatedWorkMs,
+      targetDurationMs: null,
+      isRunning: !isEffectivelyPaused,
+      updatedAt: eventTime,
+    };
+  }
+
+  // Fallback when native numeric fields are unavailable
+  if (!snapshot.isRunning) {
+    return toggleStudyWallClock(snapshot, presetCfg, eventTime);
+  }
+  return snapshot;
 }
 
 /**
@@ -359,6 +559,36 @@ export const studyNotificationBridge = {
       return typeof res?.openTarget === 'string' && res.openTarget.trim().length > 0
         ? res.openTarget.trim()
         : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async consumePendingAction(
+    isAndroidOverride?: boolean,
+  ): Promise<PendingStudyNotificationAction | null> {
+    if (!(isAndroidOverride ?? isCapacitorAndroid())) return null;
+    try {
+      const res = await StudyNotificationNative.consumePendingAction();
+      if (!res?.hasPending || typeof res.action !== 'string') {
+        return null;
+      }
+      const action = res.action as StudyNotificationActionType;
+      if (!VALID_NOTIFICATION_ACTIONS.has(action)) {
+        return null;
+      }
+      const actionAtMs = isFinitePositive(res.actionAtMs) ? Math.round(res.actionAtMs) : Date.now();
+      return {
+        action,
+        actionAtMs,
+        sessionId: typeof res.sessionId === 'string' ? res.sessionId : undefined,
+        isPaused: typeof res.isPaused === 'boolean' ? res.isPaused : undefined,
+        isCountdown: typeof res.isCountdown === 'boolean' ? res.isCountdown : undefined,
+        remainingMs: isFiniteNonNegative(res.remainingMs) ? Math.round(res.remainingMs) : undefined,
+        elapsedMs: isFiniteNonNegative(res.elapsedMs) ? Math.round(res.elapsedMs) : undefined,
+        targetEndMs: isFiniteNonNegative(res.targetEndMs) ? Math.round(res.targetEndMs) : undefined,
+        startTimeMs: isFiniteNonNegative(res.startTimeMs) ? Math.round(res.startTimeMs) : undefined,
+      };
     } catch {
       return null;
     }

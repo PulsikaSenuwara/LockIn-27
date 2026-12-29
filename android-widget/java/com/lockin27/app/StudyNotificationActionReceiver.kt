@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Handles silent notification shade / Live Updates action taps (Pause, Resume, Finish)
- * and user swipe-dismissal without launching unnecessary UI unless finishing the session.
+ * Native-first BroadcastReceiver for LockIn 27 live study notification actions.
+ * Immediately updates SharedPreferences and re-posts/cancels the Android 16 Live Update
+ * notification without waiting for the WebView/JS thread, while queueing the timestamped
+ * action for WebView reconciliation when active or resumed.
  */
 class StudyNotificationActionReceiver : BroadcastReceiver() {
 
@@ -16,16 +18,15 @@ class StudyNotificationActionReceiver : BroadcastReceiver() {
 
         when (action) {
             StudyNotificationPlugin.ACTION_PAUSE -> {
-                StudyNotificationPlugin.dispatchNativeAction("pause", sessionId)
+                StudyNotificationPlugin.handleNativePause(context, sessionId)
             }
 
             StudyNotificationPlugin.ACTION_RESUME -> {
-                StudyNotificationPlugin.dispatchNativeAction("resume", sessionId)
+                StudyNotificationPlugin.handleNativeResume(context, sessionId)
             }
 
             StudyNotificationPlugin.ACTION_FINISH -> {
-                StudyNotificationPlugin.cancelNotification(context)
-                StudyNotificationPlugin.dispatchNativeAction("finish", sessionId)
+                StudyNotificationPlugin.handleNativeFinish(context, sessionId)
                 // Bring MainActivity to foreground so the WebView commits and logs the session immediately
                 val launchIntent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -41,8 +42,7 @@ class StudyNotificationActionReceiver : BroadcastReceiver() {
             }
 
             StudyNotificationPlugin.ACTION_DISMISSED -> {
-                StudyNotificationPlugin.markSessionDismissed(sessionId)
-                StudyNotificationPlugin.dispatchNativeAction("dismissed", sessionId)
+                StudyNotificationPlugin.handleNativeDismissed(context, sessionId)
             }
         }
     }
