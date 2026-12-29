@@ -141,7 +141,16 @@ jobs:
             }
             fs.writeFileSync(manifestPath, manifest);
 
-            // 2. Enable Kotlin Gradle plugin in android/build.gradle
+            // 2. Ensure compileSdkVersion and targetSdkVersion are >= 36 for Android 16 Live Updates
+            const varsGradlePath = "android/variables.gradle";
+            if (fs.existsSync(varsGradlePath)) {
+              let varsGradle = fs.readFileSync(varsGradlePath, "utf8");
+              varsGradle = varsGradle.replace(/compileSdkVersion\s*=\s*(\d+)/, (_, v) => `compileSdkVersion = ${Math.max(Number(v), 36)}`);
+              varsGradle = varsGradle.replace(/targetSdkVersion\s*=\s*(\d+)/, (_, v) => `targetSdkVersion = ${Math.max(Number(v), 36)}`);
+              fs.writeFileSync(varsGradlePath, varsGradle);
+            }
+
+            // 3. Enable Kotlin Gradle plugin in android/build.gradle
             const rootGradlePath = "android/build.gradle";
             let rootGradle = fs.readFileSync(rootGradlePath, "utf8");
             if (!rootGradle.includes("kotlin-gradle-plugin")) {
@@ -152,7 +161,7 @@ jobs:
               fs.writeFileSync(rootGradlePath, rootGradle);
             }
 
-            // 3. Apply kotlin-android plugin in android/app/build.gradle
+            // 4. Apply kotlin-android plugin and verify AndroidX Core in android/app/build.gradle
             const appGradlePath = "android/app/build.gradle";
             let appGradle = fs.readFileSync(appGradlePath, "utf8");
             if (!appGradle.includes("kotlin-android")) {
@@ -166,8 +175,14 @@ jobs:
                   "android {\n    kotlinOptions {\n        jvmTarget = \"21\"\n    }"
                 );
               }
-              fs.writeFileSync(appGradlePath, appGradle);
             }
+            if (!appGradle.includes("androidx.core:core:")) {
+              appGradle = appGradle.replace(
+                /dependencies\s*\{/,
+                "dependencies {\n    implementation \"androidx.core:core:1.15.0\""
+              );
+            }
+            fs.writeFileSync(appGradlePath, appGradle);
           '
 
       - name: Sync Capacitor Android project

@@ -521,6 +521,58 @@ export function clearActiveStudyTimerSnapshot(
   }
 }
 
+export interface StudyResumeTarget {
+  subject: SubjectId;
+  unitId: string | null;
+}
+
+/**
+ * Returns true strictly when a persisted study snapshot represents an active
+ * (running or paused, not completed/empty) session eligible for auto-resume.
+ */
+export function isResumableStudyTimerSnapshot(
+  snapshot: ActiveStudyTimerSnapshot | null,
+): snapshot is ActiveStudyTimerSnapshot {
+  if (!snapshot) return false;
+  if (snapshot.completedOnce) return false;
+  return (
+    snapshot.isRunning ||
+    snapshot.accumulatedMs > 0 ||
+    snapshot.accumulatedWorkMs > 0
+  );
+}
+
+/**
+ * Pure startup auto-resume decision helper.
+ * Ensures auto-resume triggers at most once per app launch, only after auth
+ * resolves to an authenticated non-demo session, and never after a manual exit.
+ */
+export function resolveStartupStudyResumeTarget(input: {
+  authLoading: boolean;
+  isAuthenticated: boolean;
+  isDemoMode: boolean;
+  hasAutoResumed: boolean;
+  userManuallyLeftStudy: boolean;
+  snapshot: ActiveStudyTimerSnapshot | null;
+}): StudyResumeTarget | null {
+  if (
+    input.authLoading ||
+    !input.isAuthenticated ||
+    input.isDemoMode ||
+    input.hasAutoResumed ||
+    input.userManuallyLeftStudy
+  ) {
+    return null;
+  }
+  if (!isResumableStudyTimerSnapshot(input.snapshot)) {
+    return null;
+  }
+  return {
+    subject: input.snapshot.subject,
+    unitId: input.snapshot.unitId,
+  };
+}
+
 export function saveActiveMcqTimerSnapshot(
   snapshot: ActiveMcqTimerSnapshot,
   storage?: Pick<Storage, 'setItem'> | null,

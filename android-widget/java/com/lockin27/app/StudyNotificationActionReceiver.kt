@@ -31,7 +31,10 @@ class StudyNotificationActionReceiver : BroadcastReceiver() {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra(StudyNotificationPlugin.EXTRA_OPEN_TARGET, "study")
+                    putExtra(
+                        StudyNotificationPlugin.EXTRA_OPEN_TARGET,
+                        StudyNotificationPlugin.OPEN_TARGET_STUDY_MODE,
+                    )
                     putExtra(StudyNotificationPlugin.EXTRA_PENDING_ACTION, "finish")
                 }
                 runCatching { context.startActivity(launchIntent) }

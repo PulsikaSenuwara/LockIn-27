@@ -26,9 +26,8 @@ import java.lang.ref.WeakReference
 
 /**
  * Native Android Capacitor plugin that posts a silent, live ongoing Study / Focus Mode
- * notification optimized for Android 16 (API 36) Live Updates (Pixel Live Updates, status bar
- * chips, and Samsung One UI 8 Now Bar / Live Notifications) with clean fallback to a standard
- * ongoing chronometer notification on older Android versions.
+ * notification strictly conforming to Android 16 (API 36) Live Updates & Samsung One UI 8
+ * Now Bar promotion rules, with graceful fallback on older Android versions.
  */
 @CapacitorPlugin(
     name = "StudyNotification",
@@ -142,15 +141,55 @@ class StudyNotificationPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun consumePendingOpenTarget(call: PluginCall) {
+        val target = pendingOpenTarget
+        pendingOpenTarget = null
+        val result = JSObject()
+        result.put("openTarget", target)
+        call.resolve(result)
+    }
+
+    @PluginMethod
     fun getStatus(call: PluginCall) {
+        ensureSilentChannel(context)
         val sdkInt = Build.VERSION.SDK_INT
         val isAndroid16Plus = sdkInt >= API_LEVEL_ANDROID_16
         val notificationsEnabled = areNotificationsEffectivelyEnabled(context)
-        val canPromote = if (isAndroid16Plus) canPostPromotedNotificationsSafe(context) else false
+        val canPostPromoted = if (isAndroid16Plus) canPostPromotedNotificationsSafe(context) else false
+        val hasPromotableCharacteristics = if (isAndroid16Plus) {
+            val cached = lastHasPromotableCharacteristics
+            if (cached != null) {
+                cached
+            } else {
+                // Dry-run build (never posted) so Settings diagnostics reflect true builder eligibility
+                val now = System.currentTimeMillis()
+                val probeNotification = buildStudyNotification(
+                    context = context,
+                    payload = StudyNotificationPayload(
+                        sessionId = "probe",
+                        title = "LockIn 27",
+                        text = "50/10 Focus · Locked in",
+                        shortLabel = "LOCK",
+                        isCountdown = true,
+                        isPaused = false,
+                        startTimeMs = now,
+                        targetEndMs = now + 50L * 60L * 1000L,
+                    ),
+                    nowMs = now,
+                )
+                checkHasPromotableCharacteristics(probeNotification)
+            }
+        } else {
+            false
+        }
+        val isPromotedOngoing = if (isAndroid16Plus) checkActiveNotificationPromotedOngoing(context) else false
 
         val result = JSObject()
         result.put("notificationsEnabled", notificationsEnabled)
-        result.put("canPromote", canPromote)
+        result.put("canPostPromoted", canPostPromoted)
+        result.put("canPromote", canPostPromoted)
+        result.put("hasPromotableCharacteristics", hasPromotableCharacteristics)
+        result.put("isPromotedOngoing", isPromotedOngoing)
         result.put("isAndroid16Plus", isAndroid16Plus)
         result.put("sdkInt", sdkInt)
         call.resolve(result)
@@ -220,25 +259,45 @@ class StudyNotificationPlugin : Plugin() {
     }
 
     private fun parsePayload(call: PluginCall, defaultPaused: Boolean): StudyNotificationPayload {
-        val title = call.getString("title")?.trim().takeUnless { it.isNullOrEmpty() } ?: "LockIn 27"
+        val rawTitle = call.getString("title")?.trim()?.trimEnd('-', '–', '—', ' ') ?: ""
+        val title = rawTitle.ifEmpty { "LockIn 27" }
         val text = call.getString("text")?.trim().takeUnless { it.isNullOrEmpty() } ?: "Focus session"
+        val rawShort = call.getString("shortLabel")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: deriveShortLabel(title)
+        val shortLabel = sanitizeShortCriticalLabel(rawShort)
         val mode = call.getString("mode")?.trim()?.lowercase() ?: "stopwatch"
         val isCountdown = mode == "countdown"
         val isPaused = call.getBoolean("isPaused", defaultPaused) ?: defaultPaused
         val now = System.currentTimeMillis()
-        val startedAtEpochMs = call.getDouble("startedAtEpochMs")?.toLong() ?: now
-        val endTimeEpochMs = call.getDouble("endTimeEpochMs")?.toLong() ?: now
+        val startTimeMs = readEpochMs(call, "startTimeMs", "startedAtEpochMs") ?: now
+        val targetEndMs = readEpochMs(call, "targetEndMs", "endTimeEpochMs") ?: now
         val sessionId = call.getString("sessionId")?.trim().takeUnless { it.isNullOrEmpty() }
 
         return StudyNotificationPayload(
             sessionId = sessionId,
             title = title,
             text = text,
+            shortLabel = shortLabel,
             isCountdown = isCountdown,
             isPaused = isPaused,
-            startedAtEpochMs = startedAtEpochMs,
-            endTimeEpochMs = endTimeEpochMs,
+            startTimeMs = startTimeMs,
+            targetEndMs = targetEndMs,
         )
+    }
+
+    private fun readEpochMs(call: PluginCall, primaryKey: String, fallbackKey: String): Long? {
+        val raw = call.data?.opt(primaryKey)?.takeUnless { it === org.json.JSONObject.NULL }
+            ?: call.data?.opt(fallbackKey)?.takeUnless { it === org.json.JSONObject.NULL }
+            ?: return null
+        val value = when (raw) {
+            is Long -> raw
+            is Int -> raw.toLong()
+            is Double -> if (raw.isFinite()) raw.toLong() else null
+            is Number -> raw.toLong()
+            is String -> raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.toLong()
+            else -> null
+        } ?: return null
+        return value.takeIf { it > 0L }
     }
 
     private fun emitActionToJs(action: String, sessionId: String?) {
@@ -250,18 +309,29 @@ class StudyNotificationPlugin : Plugin() {
         notifyListeners(EVENT_NOTIFICATION_ACTION, data)
     }
 
+    private fun emitOpenTargetIfListening(target: String): Boolean {
+        if (!hasListeners(EVENT_NOTIFICATION_ACTION)) return false
+        val data = JSObject()
+        data.put("action", ACTION_OPEN_STUDY_JS)
+        data.put("openTarget", target)
+        notifyListeners(EVENT_NOTIFICATION_ACTION, data)
+        return true
+    }
+
     private data class StudyNotificationPayload(
         val sessionId: String?,
         val title: String,
         val text: String,
+        val shortLabel: String,
         val isCountdown: Boolean,
         val isPaused: Boolean,
-        val startedAtEpochMs: Long,
-        val endTimeEpochMs: Long,
+        val startTimeMs: Long,
+        val targetEndMs: Long,
     )
 
     companion object {
-        const val CHANNEL_ID = "lockin27_study_live_timer"
+        const val CHANNEL_ID = "lockin_study_live_v2"
+        const val LEGACY_CHANNEL_ID = "lockin27_study_live_timer"
         const val CHANNEL_NAME = "Study Focus Timer"
         const val NOTIFICATION_ID = 27001
 
@@ -271,16 +341,20 @@ class StudyNotificationPlugin : Plugin() {
         const val ACTION_DISMISSED = "com.lockin27.app.STUDY_NOTIFICATION_DISMISSED"
 
         const val EXTRA_SESSION_ID = "lockin_study_session_id"
-        const val EXTRA_OPEN_TARGET = "lockin_open_target"
+        const val EXTRA_OPEN_TARGET = "openTarget"
+        const val OPEN_TARGET_STUDY_MODE = "study_mode"
         const val EXTRA_PENDING_ACTION = "lockin_pending_action"
 
         private const val EVENT_NOTIFICATION_ACTION = "studyNotificationAction"
+        private const val ACTION_OPEN_STUDY_JS = "open_study"
         private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
+        private const val EXTRA_SHORT_CRITICAL_TEXT = "android.shortCriticalText"
         private const val ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS =
             "android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS"
         private const val PREFS_NAME = "lockin27_study_notif_prefs"
         private const val KEY_PERMISSION_PROMPTED = "study_notif_permission_prompted"
         private const val API_LEVEL_ANDROID_16 = 36
+        private const val MAX_SHORT_CRITICAL_CHARS = 6
 
         private const val REQ_OPEN_APP = 2700
         private const val REQ_PAUSE = 2701
@@ -297,6 +371,24 @@ class StudyNotificationPlugin : Plugin() {
         @Volatile
         private var dismissedSessionId: String? = null
 
+        @Volatile
+        private var lastHasPromotableCharacteristics: Boolean? = null
+
+        @Volatile
+        private var pendingOpenTarget: String? = null
+
+        fun handleIncomingIntent(intent: Intent?) {
+            val target = intent?.getStringExtra(EXTRA_OPEN_TARGET)?.trim()
+            if (target != OPEN_TARGET_STUDY_MODE) return
+            // Consume immediately so future resumes/recreations never re-trigger routing
+            intent.removeExtra(EXTRA_OPEN_TARGET)
+
+            val delivered = activeInstance?.get()?.emitOpenTargetIfListening(target) == true
+            if (!delivered) {
+                pendingOpenTarget = target
+            }
+        }
+
         fun markSessionDismissed(sessionId: String?) {
             dismissedSessionId = sessionId ?: currentSessionId
         }
@@ -308,6 +400,26 @@ class StudyNotificationPlugin : Plugin() {
         fun cancelNotification(context: Context) {
             runCatching {
                 NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+            }
+        }
+
+        private fun deriveShortLabel(title: String): String {
+            val lower = title.lowercase()
+            return when {
+                lower.startsWith("bio") -> "BIO"
+                lower.startsWith("chem") -> "CHEM"
+                lower.startsWith("phys") -> "PHYS"
+                else -> sanitizeShortCriticalLabel(title)
+            }
+        }
+
+        private fun sanitizeShortCriticalLabel(raw: String): String {
+            val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+            if (cleaned.isEmpty()) return "LOCK"
+            return if (cleaned.length <= MAX_SHORT_CRITICAL_CHARS) {
+                cleaned
+            } else {
+                cleaned.substring(0, MAX_SHORT_CRITICAL_CHARS).trim()
             }
         }
 
@@ -367,14 +479,45 @@ class StudyNotificationPlugin : Plugin() {
             }.getOrDefault(false)
         }
 
+        private fun checkHasPromotableCharacteristics(notification: Notification): Boolean {
+            if (Build.VERSION.SDK_INT < API_LEVEL_ANDROID_16) return false
+            return runCatching {
+                val method = notification.javaClass.getMethod("hasPromotableCharacteristics")
+                (method.invoke(notification) as? Boolean) ?: false
+            }.getOrDefault(false)
+        }
+
+        private fun checkActiveNotificationPromotedOngoing(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < API_LEVEL_ANDROID_16) return false
+            return runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return false
+                val promotedFlag = Notification::class.java
+                    .getField("FLAG_PROMOTED_ONGOING")
+                    .getInt(null)
+                val active = nm.activeNotifications ?: return false
+                active.any { sbn ->
+                    sbn.id == NOTIFICATION_ID && (sbn.notification.flags and promotedFlag) != 0
+                }
+            }.getOrDefault(false)
+        }
+
         private fun ensureSilentChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+            // Remove legacy channel ID so any previously cached low/min importance channel is bypassed
+            runCatching {
+                if (nm.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+                }
+            }
+
             val existing = nm.getNotificationChannel(CHANNEL_ID)
             if (existing != null) return
 
-            // IMPORTANCE_DEFAULT is required for Android 16 Live Update promotion;
-            // null sound + disabled vibration keeps it completely silent.
+            // IMPORTANCE_DEFAULT is strictly required for Android 16 Live Update / One UI 8 Now Bar promotion;
+            // null sound + disabled vibration/lights/badge keeps it completely silent.
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 CHANNEL_NAME,
@@ -390,18 +533,16 @@ class StudyNotificationPlugin : Plugin() {
             nm.createNotificationChannel(channel)
         }
 
-        private fun postStudyNotification(
+        private fun buildStudyNotification(
             context: Context,
             payload: StudyNotificationPayload,
-        ): Boolean {
-            if (!areNotificationsEffectivelyEnabled(context)) return false
-            ensureSilentChannel(context)
-
+            nowMs: Long,
+        ): Notification {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_OPEN_TARGET, "study")
+                putExtra(EXTRA_OPEN_TARGET, OPEN_TARGET_STUDY_MODE)
             }
             val openPendingIntent = PendingIntent.getActivity(
                 context,
@@ -452,20 +593,50 @@ class StudyNotificationPlugin : Plugin() {
                 ),
             ).build()
 
-            // Request Android 16 (API 36) Live Updates / One UI 8 Now Bar promotion
-            val extras = Bundle().apply {
-                putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+            val shortLabel = sanitizeShortCriticalLabel(payload.shortLabel)
+
+            // Determine chronometer state strictly so countdown NEVER ticks into negative values (e.g. -00:07)
+            var effectiveText = payload.text
+            var useChronometer = false
+            var chronometerCountDown = false
+            var whenMs = nowMs
+
+            if (payload.isPaused) {
+                useChronometer = false
+            } else if (payload.isCountdown) {
+                val remainingMs = payload.targetEndMs - nowMs
+                if (remainingMs > 1000L) {
+                    useChronometer = true
+                    chronometerCountDown = true
+                    whenMs = payload.targetEndMs
+                } else {
+                    useChronometer = false
+                    effectiveText = "Time's up"
+                }
+            } else {
+                // Stopwatch / count-up mode: clamp startTimeMs <= nowMs so elapsed time is never negative
+                val safeStartMs = minOf(payload.startTimeMs, nowMs)
+                useChronometer = true
+                chronometerCountDown = false
+                whenMs = safeStartMs
             }
 
-            // Standard NotificationCompat.Builder ONLY (no custom RemoteViews so OS promotion works)
+            val builderExtras = Bundle().apply {
+                if (Build.VERSION.SDK_INT >= API_LEVEL_ANDROID_16) {
+                    putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                    putString(EXTRA_SHORT_CRITICAL_TEXT, shortLabel)
+                }
+            }
+
+            // Standard NotificationCompat.Builder ONLY (no custom RemoteViews; colorized=false; groupSummary=false)
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_lockin27)
-                .setColor(0xFF0A0A0E.toInt())
                 .setContentTitle(payload.title)
-                .setContentText(payload.text)
+                .setContentText(effectiveText)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setSilent(true)
+                .setColorized(false)
+                .setGroupSummary(false)
                 .setAutoCancel(false)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -473,24 +644,45 @@ class StudyNotificationPlugin : Plugin() {
                 .setDeleteIntent(dismissPendingIntent)
                 .addAction(primaryAction)
                 .addAction(finishAction)
-                .addExtras(extras)
+                .addExtras(builderExtras)
 
-            if (payload.isPaused) {
-                builder
-                    .setUsesChronometer(false)
-                    .setShowWhen(false)
-            } else {
+            if (useChronometer) {
                 builder
                     .setShowWhen(true)
                     .setUsesChronometer(true)
-                    .setChronometerCountDown(payload.isCountdown)
-                    .setWhen(
-                        if (payload.isCountdown) payload.endTimeEpochMs else payload.startedAtEpochMs,
-                    )
+                    .setChronometerCountDown(chronometerCountDown)
+                    .setWhen(whenMs)
+            } else {
+                builder
+                    .setUsesChronometer(false)
+                    .setShowWhen(false)
+            }
+
+            val notification = builder.build()
+
+            if (Build.VERSION.SDK_INT >= API_LEVEL_ANDROID_16) {
+                notification.extras.putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                notification.extras.putString(EXTRA_SHORT_CRITICAL_TEXT, shortLabel)
+            }
+
+            return notification
+        }
+
+        private fun postStudyNotification(
+            context: Context,
+            payload: StudyNotificationPayload,
+        ): Boolean {
+            if (!areNotificationsEffectivelyEnabled(context)) return false
+            ensureSilentChannel(context)
+
+            val now = System.currentTimeMillis()
+            val notification = buildStudyNotification(context, payload, now)
+            if (Build.VERSION.SDK_INT >= API_LEVEL_ANDROID_16) {
+                lastHasPromotableCharacteristics = checkHasPromotableCharacteristics(notification)
             }
 
             return runCatching {
-                NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, builder.build())
+                NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
                 true
             }.getOrDefault(false)
         }

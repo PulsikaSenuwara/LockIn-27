@@ -2,18 +2,29 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildStudyNotificationPayload,
+  deriveStudyShortCriticalLabel,
   resolveLiveStudyNotificationBanner,
   resolveLiveStudyNotificationRowState,
   studyNotificationBridge,
 } from './studyNotificationBridge';
 
+describe('deriveStudyShortCriticalLabel', () => {
+  it('always returns concise labels under 7 characters for status bar chips', () => {
+    assert.equal(deriveStudyShortCriticalLabel('Biology', 'work'), 'BIO');
+    assert.equal(deriveStudyShortCriticalLabel('Chemistry', 'work'), 'CHEM');
+    assert.equal(deriveStudyShortCriticalLabel('Physics', 'work'), 'PHYS');
+    assert.equal(deriveStudyShortCriticalLabel('Chemistry', 'break'), 'BREAK');
+    const custom = deriveStudyShortCriticalLabel('Mathematics', 'work');
+    assert.ok(custom.length > 0 && custom.length < 7);
+  });
+});
+
 describe('buildStudyNotificationPayload', () => {
-  it('builds a running stopwatch payload with exact startedAtEpochMs and concise title/text', () => {
+  it('builds a running stopwatch payload with exact startTimeMs <= nowMs and clean subject title', () => {
     const now = 1_750_000_000_000;
     const payload = buildStudyNotificationPayload({
       sessionId: 'sess-1',
-      subjectName: 'Physics',
-      unitCodeLabel: 'Unit 02',
+      subjectName: 'Physics -',
       presetLabel: 'Stopwatch',
       phase: 'work',
       isRunning: true,
@@ -24,21 +35,23 @@ describe('buildStudyNotificationPayload', () => {
     });
 
     assert.equal(payload.sessionId, 'sess-1');
-    assert.equal(payload.title, 'Physics · Unit 02');
+    assert.equal(payload.title, 'Physics');
     assert.equal(payload.text, 'Stopwatch · Locked in');
+    assert.equal(payload.shortLabel, 'PHYS');
     assert.equal(payload.mode, 'stopwatch');
     assert.equal(payload.isPaused, false);
-    assert.equal(payload.startedAtEpochMs, now - (12 * 60 * 1000 + 34_000));
+    assert.equal(payload.startTimeMs, now - (12 * 60 * 1000 + 34_000));
+    assert.ok(payload.startTimeMs <= now);
+    assert.equal(payload.startedAtEpochMs, payload.startTimeMs);
   });
 
-  it('builds a running 50/10 countdown payload with exact endTimeEpochMs', () => {
+  it('builds a running 50/10 countdown payload with exact targetEndMs epoch milliseconds', () => {
     const now = 1_750_000_000_000;
     const targetMs = 50 * 60 * 1000;
     const phaseElapsedMs = 11 * 60 * 1000 + 45_000;
     const payload = buildStudyNotificationPayload({
       sessionId: 'sess-2',
       subjectName: 'Chemistry',
-      unitCodeLabel: null,
       presetLabel: '50 / 10',
       phase: 'work',
       isRunning: true,
@@ -50,19 +63,42 @@ describe('buildStudyNotificationPayload', () => {
 
     assert.equal(payload.title, 'Chemistry');
     assert.equal(payload.text, '50/10 Focus · Locked in');
+    assert.equal(payload.shortLabel, 'CHEM');
     assert.equal(payload.mode, 'countdown');
     assert.equal(payload.isPaused, false);
-    assert.equal(payload.endTimeEpochMs, now + (targetMs - phaseElapsedMs));
+    assert.equal(payload.targetEndMs, now + (targetMs - phaseElapsedMs));
+    assert.equal(payload.endTimeEpochMs, payload.targetEndMs);
   });
 
-  it('builds a paused countdown payload displaying remaining clock clearly', () => {
+  it('shows Time\'s up and disables chronometer when countdown has <= 1000ms remaining (never negative)', () => {
+    const now = 1_750_000_000_000;
+    const targetMs = 25 * 60 * 1000;
+    const payload = buildStudyNotificationPayload({
+      sessionId: 'sess-ended',
+      subjectName: 'Biology',
+      presetLabel: '25 / 5',
+      phase: 'work',
+      isRunning: true,
+      elapsedWorkMs: targetMs,
+      phaseElapsedMs: targetMs + 7_000,
+      targetDurationMs: targetMs,
+      completedOnce: true,
+      nowMs: now,
+    });
+
+    assert.equal(payload.title, 'Biology');
+    assert.equal(payload.text, "Time's up");
+    assert.equal(payload.isPaused, true);
+    assert.equal(payload.targetEndMs, now);
+  });
+
+  it('builds a paused countdown payload showing Paused · MM:SS', () => {
     const now = 1_750_000_000_000;
     const targetMs = 50 * 60 * 1000;
     const phaseElapsedMs = 11 * 60 * 1000 + 45_000; // 38:15 remaining
     const payload = buildStudyNotificationPayload({
       sessionId: 'sess-3',
       subjectName: 'Biology',
-      unitCodeLabel: 'Unit 04',
       presetLabel: '50 / 10',
       phase: 'work',
       isRunning: false,
@@ -72,13 +108,13 @@ describe('buildStudyNotificationPayload', () => {
       nowMs: now,
     });
 
-    assert.equal(payload.title, 'Biology · Unit 04');
-    assert.equal(payload.text, '50/10 Focus · Paused · 38:15 left');
+    assert.equal(payload.title, 'Biology');
+    assert.equal(payload.text, 'Paused · 38:15');
     assert.equal(payload.mode, 'countdown');
     assert.equal(payload.isPaused, true);
   });
 
-  it('builds a paused stopwatch payload displaying elapsed clock clearly', () => {
+  it('builds a paused stopwatch payload showing Paused · MM:SS', () => {
     const now = 1_750_000_000_000;
     const payload = buildStudyNotificationPayload({
       sessionId: 'sess-4',
@@ -92,7 +128,7 @@ describe('buildStudyNotificationPayload', () => {
       nowMs: now,
     });
 
-    assert.equal(payload.text, 'Stopwatch · Paused · 14:22');
+    assert.equal(payload.text, 'Paused · 14:22');
     assert.equal(payload.mode, 'stopwatch');
     assert.equal(payload.isPaused, true);
   });
@@ -113,8 +149,9 @@ describe('buildStudyNotificationPayload', () => {
       nowMs: now,
     });
     assert.equal(runningBreak.text, 'Break · In progress');
+    assert.equal(runningBreak.shortLabel, 'BREAK');
     assert.equal(runningBreak.mode, 'countdown');
-    assert.equal(runningBreak.endTimeEpochMs, now + 8 * 60 * 1000);
+    assert.equal(runningBreak.targetEndMs, now + 8 * 60 * 1000);
 
     const pausedBreak = buildStudyNotificationPayload({
       sessionId: 'sess-5',
@@ -127,7 +164,7 @@ describe('buildStudyNotificationPayload', () => {
       targetDurationMs: breakTargetMs,
       nowMs: now,
     });
-    assert.equal(pausedBreak.text, 'Break · Paused · 08:00 left');
+    assert.equal(pausedBreak.text, 'Paused · 08:00');
     assert.equal(pausedBreak.isPaused, true);
   });
 });
@@ -137,7 +174,10 @@ describe('resolveLiveStudyNotificationRowState', () => {
     assert.deepEqual(
       resolveLiveStudyNotificationRowState({
         notificationsEnabled: false,
+        canPostPromoted: false,
         canPromote: false,
+        hasPromotableCharacteristics: false,
+        isPromotedOngoing: false,
         isAndroid16Plus: true,
         sdkInt: 36,
       }),
@@ -150,16 +190,19 @@ describe('resolveLiveStudyNotificationRowState', () => {
     );
   });
 
-  it('shows Standard with Allow Live Updates button on Android 16+ when promotion is off', () => {
+  it('shows blocked diagnostic with Allow Live Updates button on Android 16+ when promotion is off', () => {
     assert.deepEqual(
       resolveLiveStudyNotificationRowState({
         notificationsEnabled: true,
+        canPostPromoted: false,
         canPromote: false,
+        hasPromotableCharacteristics: true,
+        isPromotedOngoing: false,
         isAndroid16Plus: true,
         sdkInt: 36,
       }),
       {
-        statusLabel: 'Standard',
+        statusLabel: 'Live updates blocked in system settings',
         actionLabel: 'Allow Live Updates',
         action: 'openPromotionSettings',
         isActive: false,
@@ -167,16 +210,19 @@ describe('resolveLiveStudyNotificationRowState', () => {
     );
   });
 
-  it('shows clean On status without button when promoted on Android 16+ or enabled on older Android', () => {
+  it('shows Promoted: Ready or Promoted: Active on Android 16+ and On on older Android', () => {
     assert.deepEqual(
       resolveLiveStudyNotificationRowState({
         notificationsEnabled: true,
+        canPostPromoted: true,
         canPromote: true,
+        hasPromotableCharacteristics: true,
+        isPromotedOngoing: false,
         isAndroid16Plus: true,
         sdkInt: 36,
       }),
       {
-        statusLabel: 'On',
+        statusLabel: 'Promoted: Ready',
         actionLabel: null,
         action: null,
         isActive: true,
@@ -186,7 +232,28 @@ describe('resolveLiveStudyNotificationRowState', () => {
     assert.deepEqual(
       resolveLiveStudyNotificationRowState({
         notificationsEnabled: true,
+        canPostPromoted: true,
+        canPromote: true,
+        hasPromotableCharacteristics: true,
+        isPromotedOngoing: true,
+        isAndroid16Plus: true,
+        sdkInt: 36,
+      }),
+      {
+        statusLabel: 'Promoted: Active',
+        actionLabel: null,
+        action: null,
+        isActive: true,
+      },
+    );
+
+    assert.deepEqual(
+      resolveLiveStudyNotificationRowState({
+        notificationsEnabled: true,
+        canPostPromoted: false,
         canPromote: false,
+        hasPromotableCharacteristics: false,
+        isPromotedOngoing: false,
         isAndroid16Plus: false,
         sdkInt: 35,
       }),
@@ -204,7 +271,10 @@ describe('resolveLiveStudyNotificationBanner', () => {
   it('hides banner on web/PWA/desktop, Demo Mode, dismissed state, or missing status', () => {
     const disabledStatus = {
       notificationsEnabled: false,
+      canPostPromoted: false,
       canPromote: false,
+      hasPromotableCharacteristics: false,
+      isPromotedOngoing: false,
       isAndroid16Plus: true,
       sdkInt: 36,
     };
@@ -255,7 +325,10 @@ describe('resolveLiveStudyNotificationBanner', () => {
         dismissed: false,
         status: {
           notificationsEnabled: false,
+          canPostPromoted: false,
           canPromote: false,
+          hasPromotableCharacteristics: false,
+          isPromotedOngoing: false,
           isAndroid16Plus: false,
           sdkInt: 35,
         },
@@ -277,7 +350,10 @@ describe('resolveLiveStudyNotificationBanner', () => {
         dismissed: false,
         status: {
           notificationsEnabled: true,
+          canPostPromoted: false,
           canPromote: false,
+          hasPromotableCharacteristics: true,
+          isPromotedOngoing: false,
           isAndroid16Plus: true,
           sdkInt: 36,
         },
@@ -299,7 +375,10 @@ describe('resolveLiveStudyNotificationBanner', () => {
         dismissed: false,
         status: {
           notificationsEnabled: true,
+          canPostPromoted: true,
           canPromote: true,
+          hasPromotableCharacteristics: true,
+          isPromotedOngoing: false,
           isAndroid16Plus: true,
           sdkInt: 36,
         },
@@ -313,7 +392,10 @@ describe('resolveLiveStudyNotificationBanner', () => {
         dismissed: false,
         status: {
           notificationsEnabled: true,
+          canPostPromoted: false,
           canPromote: false,
+          hasPromotableCharacteristics: false,
+          isPromotedOngoing: false,
           isAndroid16Plus: false,
           sdkInt: 35,
         },
@@ -353,10 +435,16 @@ describe('studyNotificationBridge web no-op safety', () => {
     const stopped = await studyNotificationBridge.stop(false);
     assert.deepEqual(stopped, { stopped: false });
 
+    const pendingTarget = await studyNotificationBridge.consumePendingOpenTarget(false);
+    assert.equal(pendingTarget, null);
+
     const status = await studyNotificationBridge.getStatus(false);
     assert.deepEqual(status, {
       notificationsEnabled: false,
+      canPostPromoted: false,
       canPromote: false,
+      hasPromotableCharacteristics: false,
+      isPromotedOngoing: false,
       isAndroid16Plus: false,
       sdkInt: 0,
     });

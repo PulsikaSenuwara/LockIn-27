@@ -3,14 +3,23 @@ import { formatTimerClock } from './time';
 import { isCapacitorAndroid } from './widgetBridge';
 
 export type StudyNotificationMode = 'stopwatch' | 'countdown';
-export type StudyNotificationActionType = 'pause' | 'resume' | 'finish' | 'dismissed';
+export type StudyNotificationActionType =
+  | 'pause'
+  | 'resume'
+  | 'finish'
+  | 'dismissed'
+  | 'open_study';
 
 export interface StudyNotificationPayload {
   sessionId: string;
   title: string;
   text: string;
+  shortLabel: string;
   mode: StudyNotificationMode;
   isPaused: boolean;
+  startTimeMs: number;
+  targetEndMs: number;
+  /** Back-compat aliases for older APKs */
   startedAtEpochMs: number;
   endTimeEpochMs: number;
 }
@@ -23,7 +32,11 @@ export interface StudyNotificationPostResult {
 
 export interface StudyNotificationStatus {
   notificationsEnabled: boolean;
+  canPostPromoted: boolean;
+  /** Back-compat alias of canPostPromoted */
   canPromote: boolean;
+  hasPromotableCharacteristics: boolean;
+  isPromotedOngoing: boolean;
   isAndroid16Plus: boolean;
   sdkInt: number;
 }
@@ -43,10 +56,11 @@ export interface StudyNotificationOpenSettingsResult {
 export interface StudyNotificationActionEvent {
   action: StudyNotificationActionType;
   sessionId?: string;
+  openTarget?: string;
 }
 
 export interface LiveStudyNotificationRowState {
-  statusLabel: 'Off' | 'Standard' | 'On';
+  statusLabel: string;
   actionLabel: 'Enable' | 'Allow Live Updates' | null;
   action: 'openNotificationSettings' | 'openPromotionSettings' | null;
   isActive: boolean;
@@ -64,7 +78,8 @@ interface StudyNotificationNativePlugin {
   pause(options: StudyNotificationPayload): Promise<StudyNotificationPostResult>;
   resume(options: StudyNotificationPayload): Promise<StudyNotificationPostResult>;
   stop(): Promise<{ stopped: boolean }>;
-  getStatus(): Promise<StudyNotificationStatus>;
+  consumePendingOpenTarget(): Promise<{ openTarget: string | null }>;
+  getStatus(): Promise<Partial<StudyNotificationStatus>>;
   checkPromotionSupport(): Promise<StudyNotificationPromotionSupport>;
   openNotificationSettings(): Promise<StudyNotificationOpenSettingsResult>;
   openPromotionSettings(): Promise<StudyNotificationOpenSettingsResult>;
@@ -84,7 +99,10 @@ const NOOP_POST_RESULT: StudyNotificationPostResult = {
 
 const NOOP_STATUS: StudyNotificationStatus = {
   notificationsEnabled: false,
+  canPostPromoted: false,
   canPromote: false,
+  hasPromotableCharacteristics: false,
+  isPromotedOngoing: false,
   isAndroid16Plus: false,
   sdkInt: 0,
 };
@@ -97,7 +115,7 @@ const NOOP_PROMOTION_SUPPORT: StudyNotificationPromotionSupport = {
 };
 
 /**
- * Pure helper mapping native Android notification + Live Update status into
+ * Pure helper mapping native Android notification + Live Update diagnostics into
  * the Settings modal "Live Study Notification" row state.
  */
 export function resolveLiveStudyNotificationRowState(
@@ -111,7 +129,32 @@ export function resolveLiveStudyNotificationRowState(
       isActive: false,
     };
   }
-  if (status.isAndroid16Plus && !status.canPromote) {
+  const canPromote = Boolean(status.canPostPromoted || status.canPromote);
+  if (status.isAndroid16Plus) {
+    if (!canPromote) {
+      return {
+        statusLabel: 'Live updates blocked in system settings',
+        actionLabel: 'Allow Live Updates',
+        action: 'openPromotionSettings',
+        isActive: false,
+      };
+    }
+    if (status.isPromotedOngoing) {
+      return {
+        statusLabel: 'Promoted: Active',
+        actionLabel: null,
+        action: null,
+        isActive: true,
+      };
+    }
+    if (status.hasPromotableCharacteristics) {
+      return {
+        statusLabel: 'Promoted: Ready',
+        actionLabel: null,
+        action: null,
+        isActive: true,
+      };
+    }
     return {
       statusLabel: 'Standard',
       actionLabel: 'Allow Live Updates',
@@ -150,7 +193,8 @@ export function resolveLiveStudyNotificationBanner(input: {
     };
   }
 
-  if (input.status.isAndroid16Plus && !input.status.canPromote) {
+  const canPromote = Boolean(input.status.canPostPromoted || input.status.canPromote);
+  if (input.status.isAndroid16Plus && !canPromote) {
     return {
       visible: true,
       title: 'Allow Live Updates',
@@ -165,13 +209,13 @@ export function resolveLiveStudyNotificationBanner(input: {
 export interface BuildStudyNotificationPayloadInput {
   sessionId: string;
   subjectName: string;
-  unitCodeLabel?: string | null;
   presetLabel: string;
   phase: 'work' | 'break';
   isRunning: boolean;
   elapsedWorkMs: number;
   phaseElapsedMs: number;
   targetDurationMs: number | null;
+  completedOnce?: boolean;
   nowMs?: number;
 }
 
@@ -185,49 +229,76 @@ function formatCompactPhaseLabel(presetLabel: string, phase: 'work' | 'break'): 
 }
 
 /**
+ * Derives a compact (< 7 chars) status-bar chip label for Android 16 shortCriticalText.
+ */
+export function deriveStudyShortCriticalLabel(
+  subjectName: string,
+  phase: 'work' | 'break',
+): string {
+  if (phase === 'break') return 'BREAK';
+  const lower = subjectName.trim().toLowerCase();
+  if (lower.startsWith('bio')) return 'BIO';
+  if (lower.startsWith('chem')) return 'CHEM';
+  if (lower.startsWith('phys')) return 'PHYS';
+  const cleaned = subjectName.trim().toUpperCase();
+  if (!cleaned) return 'LOCK';
+  return cleaned.slice(0, 6).trim() || 'LOCK';
+}
+
+/**
  * Pure helper that converts LockIn 27's Date.now()-backed timer state into a concise,
- * Android 16 Live Updates-compatible notification payload (no custom RemoteViews).
+ * Android 16 Live Updates-compatible notification payload using exact epoch milliseconds.
  */
 export function buildStudyNotificationPayload(
   input: BuildStudyNotificationPayloadInput,
 ): StudyNotificationPayload {
-  const nowMs = input.nowMs ?? Date.now();
+  const nowMs = Math.round(input.nowMs ?? Date.now());
   const safeElapsedWorkMs = Math.max(0, Math.floor(input.elapsedWorkMs));
   const safePhaseElapsedMs = Math.max(0, Math.floor(input.phaseElapsedMs));
   const isCountdown = input.targetDurationMs !== null && input.targetDurationMs > 0;
   const mode: StudyNotificationMode = isCountdown ? 'countdown' : 'stopwatch';
 
-  const unitTag = input.unitCodeLabel?.trim();
-  const title = unitTag ? `${input.subjectName} · ${unitTag}` : input.subjectName;
+  const cleanSubject = input.subjectName.trim().replace(/[\s\-–—]+$/, '') || 'LockIn 27';
   const phaseLabel = formatCompactPhaseLabel(input.presetLabel, input.phase);
+  const shortLabel = deriveStudyShortCriticalLabel(cleanSubject, input.phase);
 
-  const startedAtEpochMs = Math.max(0, nowMs - safeElapsedWorkMs);
+  // Exact epoch ms: startTimeMs is always <= nowMs; targetEndMs = nowMs + remainingMs
+  const startTimeMs = Math.min(nowMs, Math.max(0, nowMs - safeElapsedWorkMs));
   const remainingMs = isCountdown
-    ? Math.max(0, input.targetDurationMs! - safePhaseElapsedMs)
+    ? Math.max(0, Math.floor(input.targetDurationMs!) - safePhaseElapsedMs)
     : 0;
-  const endTimeEpochMs = nowMs + remainingMs;
+  const targetEndMs = nowMs + remainingMs;
+  const countdownReachedZero = isCountdown && remainingMs <= 1000;
 
   let text: string;
-  if (input.isRunning) {
+  if (countdownReachedZero && (input.completedOnce || input.isRunning)) {
+    text = "Time's up";
+  } else if (input.isRunning) {
     text = input.phase === 'break' ? 'Break · In progress' : `${phaseLabel} · Locked in`;
   } else if (isCountdown) {
     const targetSec = Math.floor(input.targetDurationMs! / 1000);
     const elapsedSec = Math.floor(safePhaseElapsedMs / 1000);
     const displayRemainingSec = Math.max(0, targetSec - elapsedSec);
-    text = `${phaseLabel} · Paused · ${formatTimerClock(displayRemainingSec)} left`;
+    text =
+      displayRemainingSec <= 0 && input.completedOnce
+        ? "Time's up"
+        : `Paused · ${formatTimerClock(displayRemainingSec)}`;
   } else {
     const elapsedSec = Math.floor(safeElapsedWorkMs / 1000);
-    text = `${phaseLabel} · Paused · ${formatTimerClock(elapsedSec)}`;
+    text = `Paused · ${formatTimerClock(elapsedSec)}`;
   }
 
   return {
     sessionId: input.sessionId,
-    title,
+    title: cleanSubject,
     text,
+    shortLabel,
     mode,
-    isPaused: !input.isRunning,
-    startedAtEpochMs,
-    endTimeEpochMs,
+    isPaused: !input.isRunning || countdownReachedZero,
+    startTimeMs,
+    targetEndMs,
+    startedAtEpochMs: startTimeMs,
+    endTimeEpochMs: targetEndMs,
   };
 }
 
@@ -281,14 +352,30 @@ export const studyNotificationBridge = {
     }
   },
 
+  async consumePendingOpenTarget(isAndroidOverride?: boolean): Promise<string | null> {
+    if (!(isAndroidOverride ?? isCapacitorAndroid())) return null;
+    try {
+      const res = await StudyNotificationNative.consumePendingOpenTarget();
+      return typeof res?.openTarget === 'string' && res.openTarget.trim().length > 0
+        ? res.openTarget.trim()
+        : null;
+    } catch {
+      return null;
+    }
+  },
+
   async getStatus(isAndroidOverride?: boolean): Promise<StudyNotificationStatus> {
     if (!(isAndroidOverride ?? isCapacitorAndroid())) return NOOP_STATUS;
     try {
       const res = await StudyNotificationNative.getStatus();
       const sdkInt = typeof res.sdkInt === 'number' ? res.sdkInt : 0;
+      const canPostPromoted = Boolean(res.canPostPromoted ?? res.canPromote);
       return {
         notificationsEnabled: Boolean(res.notificationsEnabled),
-        canPromote: Boolean(res.canPromote),
+        canPostPromoted,
+        canPromote: canPostPromoted,
+        hasPromotableCharacteristics: Boolean(res.hasPromotableCharacteristics),
+        isPromotedOngoing: Boolean(res.isPromotedOngoing),
         isAndroid16Plus:
           typeof res.isAndroid16Plus === 'boolean' ? res.isAndroid16Plus : sdkInt >= 36,
         sdkInt,

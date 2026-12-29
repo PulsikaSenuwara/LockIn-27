@@ -79,9 +79,15 @@ import {
   upsertStudySessionToSupabase,
   upsertUnitStatusToSupabase,
 } from './lib/supabase';
+import { studyNotificationBridge } from './lib/studyNotificationBridge';
 import type { SessionFilterSubject } from './lib/studySessionsLog';
 import { DEFAULT_EXAM_DATE, getColomboDateKey } from './lib/time';
-import { loadActiveStudyTimerSnapshot } from './lib/wallClockTimer';
+import {
+  isResumableStudyTimerSnapshot,
+  loadActiveStudyTimerSnapshot,
+  resolveStartupStudyResumeTarget,
+  subscribeToAppResume,
+} from './lib/wallClockTimer';
 import {
   DEFAULT_WEEKLY_PLAN_TARGETS,
   plannerSubjectToAppSubject,
@@ -129,17 +135,7 @@ function isAutostart(): boolean {
 
 export default function App() {
   const [store, setStore] = useState<LockInStoreState>(() => loadStoreState());
-  const [route, setRoute] = useState<RouteState>(() => {
-    const activeStudy = loadActiveStudyTimerSnapshot();
-    if (activeStudy) {
-      return {
-        view: 'study',
-        subject: activeStudy.subject,
-        unitId: activeStudy.unitId,
-      };
-    }
-    return { view: 'home' };
-  });
+  const [route, setRoute] = useState<RouteState>({ view: 'home' });
   const [splashDone, setSplashDone] = useState<boolean>(() => isAutostart());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
@@ -201,6 +197,8 @@ export default function App() {
   const navSeqRef = useRef(0);
   const routeRef = useRef(route);
   routeRef.current = route;
+  const hasAutoResumedRef = useRef(false);
+  const userManuallyLeftStudyRef = useRef(false);
   const mcqBackActionRef = useRef<((cmd: McqBackCommand) => void) | null>(null);
   const studyBackActionRef = useRef<((cmd: StudyBackCommand) => void) | null>(null);
   const plannerBackActionRef = useRef<((cmd: PlannerBackCommand) => void) | null>(null);
@@ -896,6 +894,7 @@ export default function App() {
 
   const exitStudyModeWithSweep = useCallback(
     (subject: SubjectId, session: StudySession | null, originEventOrRect?: SweepOriginInput) => {
+      userManuallyLeftStudyRef.current = true;
       if (session) {
         updateSlice('study_sessions', (prev) => [session, ...prev]);
       }
@@ -990,6 +989,82 @@ export default function App() {
   const activePaperPacks = isDemoMode ? demoPaperPacks : paperPacks;
   const activeDisplayName = isDemoMode ? demoDisplayName : supabaseAuth.displayName;
   const activeUserId = isDemoMode ? DEMO_USER_ID : (supabaseAuth.user?.id ?? null);
+
+  const openActiveStudySessionDirectly = useCallback(() => {
+    const activeStudy = loadActiveStudyTimerSnapshot();
+    if (!isResumableStudyTimerSnapshot(activeStudy)) return;
+    setSettingsOpen(false);
+    setInstallModalOpen(false);
+    setSessionLogOpen(false);
+    setPendingPaperLaunch(null);
+    setOverlayOpen(false);
+    if (
+      routeRef.current.view === 'study' &&
+      routeRef.current.subject === activeStudy.subject
+    ) {
+      return;
+    }
+    navSeqRef.current += 1;
+    setRoute({
+      view: 'study',
+      subject: activeStudy.subject,
+      unitId: activeStudy.unitId,
+    });
+  }, []);
+
+  // 1. Auto-resume active (running or paused) study session ONCE per app launch after auth resolves
+  useEffect(() => {
+    if (supabaseAuth.loading || !isAuthenticated || isDemoMode) return;
+    if (hasAutoResumedRef.current) return;
+    hasAutoResumedRef.current = true;
+
+    const target = resolveStartupStudyResumeTarget({
+      authLoading: supabaseAuth.loading,
+      isAuthenticated,
+      isDemoMode,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: userManuallyLeftStudyRef.current,
+      snapshot: loadActiveStudyTimerSnapshot(),
+    });
+    if (target) {
+      setSettingsOpen(false);
+      setInstallModalOpen(false);
+      setSessionLogOpen(false);
+      setPendingPaperLaunch(null);
+      setRoute({
+        view: 'study',
+        subject: target.subject,
+        unitId: target.unitId,
+      });
+    }
+  }, [isAuthenticated, isDemoMode, supabaseAuth.loading]);
+
+  // 2. Android live study notification tap -> Study Mode (handles both cold launch & warm resume)
+  useEffect(() => {
+    if (supabaseAuth.loading || !isAuthenticated || isDemoMode) return;
+    let active = true;
+
+    const consumeNativeOpenTarget = () => {
+      void studyNotificationBridge.consumePendingOpenTarget().then((target) => {
+        if (!active || target !== 'study_mode') return;
+        openActiveStudySessionDirectly();
+      });
+    };
+
+    consumeNativeOpenTarget();
+    const unsubscribeAction = studyNotificationBridge.addActionListener((event) => {
+      if (event.action === 'open_study' || event.openTarget === 'study_mode') {
+        openActiveStudySessionDirectly();
+      }
+    });
+    const unsubscribeResume = subscribeToAppResume(consumeNativeOpenTarget);
+
+    return () => {
+      active = false;
+      unsubscribeAction();
+      unsubscribeResume();
+    };
+  }, [isAuthenticated, isDemoMode, openActiveStudySessionDirectly, supabaseAuth.loading]);
 
   // Centralized Android / browser back-navigation state snapshot (active when signed in or in Demo Mode)
   const backNavSnapshot: BackNavSnapshot = canAccessApp

@@ -533,17 +533,16 @@ export function StudyMode({
     const now = Date.now();
     const currentCfg = PRESET_CONFIG[snap.preset];
     const evalClock = evaluateStudyWallClock(snap, currentCfg, now);
-    const activeUnit = units.find((u) => u.id === snap.unitId) ?? null;
     const payload = buildStudyNotificationPayload({
       sessionId: snap.sessionStartedAtIso,
       subjectName: meta.name,
-      unitCodeLabel: activeUnit ? getUnitCodeLabel(activeUnit) : null,
       presetLabel: currentCfg.label,
       phase: snap.phase,
       isRunning: snap.isRunning,
       elapsedWorkMs: evalClock.elapsedWorkMs,
       phaseElapsedMs: evalClock.phaseElapsedMs,
       targetDurationMs: snap.targetDurationMs,
+      completedOnce: snap.completedOnce,
       nowMs: now,
     });
 
@@ -564,14 +563,13 @@ export function StudyMode({
     meta.name,
     timerSnapshot.accumulatedMs,
     timerSnapshot.accumulatedWorkMs,
+    timerSnapshot.completedOnce,
     timerSnapshot.isRunning,
     timerSnapshot.phase,
     timerSnapshot.preset,
     timerSnapshot.sessionStartedAtIso,
     timerSnapshot.startedAt,
     timerSnapshot.targetDurationMs,
-    timerSnapshot.unitId,
-    units,
   ]);
 
   // Listen for Pause / Resume / Finish / Dismiss actions from native Android notification shade

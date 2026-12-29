@@ -1015,27 +1015,26 @@ export function SettingsModal({
                             data-testid="settings-android-live-notification-row"
                             className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5"
                           >
-                            <div className="flex min-w-0 items-center gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
                               <span
                                 aria-hidden="true"
                                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                                   rowState.isActive ? 'bg-white' : 'bg-[#52525B]'
                                 }`}
                               />
-                              <p className="truncate text-xs font-medium text-white">
-                                Live Study Notification ·{' '}
-                                <span
-                                  className={`font-normal ${
-                                    rowState.statusLabel === 'Off'
-                                      ? 'text-[#71717A]'
-                                      : rowState.statusLabel === 'On'
-                                        ? 'text-[#D4D4D8]'
-                                        : 'text-[#A1A1AA]'
-                                  }`}
-                                >
-                                  {rowState.statusLabel}
-                                </span>
+                              <p className="text-xs font-medium text-white">
+                                Live Study Notification
                               </p>
+                              <span
+                                data-testid="settings-android-live-notification-badge"
+                                className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-medium leading-tight ${
+                                  rowState.isActive
+                                    ? 'border-white/20 bg-white/[0.08] text-[#E4E4E7]'
+                                    : 'border-white/10 bg-white/[0.03] text-[#A1A1AA]'
+                                }`}
+                              >
+                                {rowState.statusLabel}
+                              </span>
                             </div>
 
                             {rowState.actionLabel && rowState.action && (

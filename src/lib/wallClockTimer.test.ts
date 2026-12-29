@@ -9,10 +9,12 @@ import {
   evaluateStudyWallClock,
   getWallClockElapsedMs,
   getWallClockRemainingMs,
+  isResumableStudyTimerSnapshot,
   loadActiveMcqTimerSnapshot,
   loadActiveStudyTimerSnapshot,
   pauseWallClock,
   resetWallClock,
+  resolveStartupStudyResumeTarget,
   saveActiveMcqTimerSnapshot,
   saveActiveStudyTimerSnapshot,
   startOrResumeWallClock,
@@ -396,4 +398,144 @@ test('subscribeToAppResume resyncs immediately on visibilitychange(visible), foc
   assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0);
   assert.equal(winListeners.get('focus')?.size ?? 0, 0);
   assert.equal(winListeners.get('pageshow')?.size ?? 0, 0);
+});
+
+test('startup Study Mode auto-resume restores valid running or paused sessions once after auth, and ignores completed, corrupted, Login, Demo, or manual exits', () => {
+  const storage = createMemoryStorage();
+  const t0 = 1_750_000_000_000;
+
+  const runningSnap: ActiveStudyTimerSnapshot = {
+    version: 1,
+    mode: 'study',
+    subject: 'chemistry',
+    unitId: 'chem-u3',
+    preset: 'pomo50',
+    intention: 'Organic',
+    phase: 'work',
+    startedAt: t0,
+    accumulatedMs: 0,
+    accumulatedWorkMs: 0,
+    targetDurationMs: 50 * 60 * 1000,
+    isRunning: true,
+    sessionStartedAtIso: new Date(t0).toISOString(),
+    completedOnce: false,
+    paperId: null,
+    updatedAt: t0,
+  };
+
+  const pausedSnap: ActiveStudyTimerSnapshot = {
+    ...runningSnap,
+    isRunning: false,
+    startedAt: null,
+    accumulatedMs: 12 * 60 * 1000,
+    accumulatedWorkMs: 12 * 60 * 1000,
+  };
+
+  const completedSnap: ActiveStudyTimerSnapshot = {
+    ...pausedSnap,
+    completedOnce: true,
+  };
+
+  assert.equal(isResumableStudyTimerSnapshot(runningSnap), true);
+  assert.equal(isResumableStudyTimerSnapshot(pausedSnap), true);
+  assert.equal(isResumableStudyTimerSnapshot(completedSnap), false);
+  assert.equal(isResumableStudyTimerSnapshot(null), false);
+
+  // Corrupted JSON in storage is safely ignored
+  storage.setItem(ACTIVE_STUDY_TIMER_STORAGE_KEY, '{not-valid-json');
+  assert.equal(loadActiveStudyTimerSnapshot(storage, t0), null);
+
+  // Waits until auth finishes loading, skips Login and Demo Mode
+  assert.equal(
+    resolveStartupStudyResumeTarget({
+      authLoading: true,
+      isAuthenticated: false,
+      isDemoMode: false,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: false,
+      snapshot: runningSnap,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveStartupStudyResumeTarget({
+      authLoading: false,
+      isAuthenticated: false,
+      isDemoMode: false,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: false,
+      snapshot: runningSnap,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveStartupStudyResumeTarget({
+      authLoading: false,
+      isAuthenticated: true,
+      isDemoMode: true,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: false,
+      snapshot: runningSnap,
+    }),
+    null,
+  );
+
+  // Resumes valid running or paused session when authenticated non-demo on first launch
+  assert.deepEqual(
+    resolveStartupStudyResumeTarget({
+      authLoading: false,
+      isAuthenticated: true,
+      isDemoMode: false,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: false,
+      snapshot: runningSnap,
+    }),
+    { subject: 'chemistry', unitId: 'chem-u3' },
+  );
+  assert.deepEqual(
+    resolveStartupStudyResumeTarget({
+      authLoading: false,
+      isAuthenticated: true,
+      isDemoMode: false,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: false,
+      snapshot: pausedSnap,
+    }),
+    { subject: 'chemistry', unitId: 'chem-u3' },
+  );
+
+  // Never re-triggers after once-per-launch ref guard or manual exit to Dashboard
+  assert.equal(
+    resolveStartupStudyResumeTarget({
+      authLoading: false,
+      isAuthenticated: true,
+      isDemoMode: false,
+      hasAutoResumed: true,
+      userManuallyLeftStudy: false,
+      snapshot: runningSnap,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveStartupStudyResumeTarget({
+      authLoading: false,
+      isAuthenticated: true,
+      isDemoMode: false,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: true,
+      snapshot: runningSnap,
+    }),
+    null,
+  );
+  assert.equal(
+    resolveStartupStudyResumeTarget({
+      authLoading: false,
+      isAuthenticated: true,
+      isDemoMode: false,
+      hasAutoResumed: false,
+      userManuallyLeftStudy: false,
+      snapshot: completedSnap,
+    }),
+    null,
+  );
 });
