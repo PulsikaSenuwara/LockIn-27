@@ -14,14 +14,18 @@ A minimalist, monochrome study command center for **2027 Sri Lanka G.C.E. A/L Bi
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/dashboard-mobile.png" alt="Mobile Dashboard" width="31%" />
-  <img src="docs/screenshots/week-planner.png" alt="Week Planner" width="31%" />
-  <img src="docs/screenshots/mcq-mode.png" alt="MCQ Mode" width="31%" />
+  <img src="docs/screenshots/week-planner.png" alt="Week Planner" width="48%" />
+  <img src="docs/screenshots/study-mode.png" alt="Study Mode" width="48%" />
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/live-notification.png" alt="Android Live Study Notification" width="46%" />
-  <img src="docs/screenshots/android-widget.png" alt="Android Home Screen Widget" width="46%" />
+  <img src="docs/screenshots/dashboard-mobile.png" alt="Mobile Dashboard" width="48%" />
+  <img src="docs/screenshots/mcq-mode.png" alt="MCQ Mode" width="48%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/live-notification.png" alt="Android Live Study Notification" width="48%" />
+  <img src="docs/screenshots/android-widget.png" alt="Android Home Screen Widget" width="48%" />
 </p>
 
 ---
