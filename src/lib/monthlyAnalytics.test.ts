@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildMonthlyAnalytics,
   canNavigateNextMonth,
+  computeDailyStudyBreakdown,
   computeMonthlyYAxisScale,
+  computeWorkedHoursTooltipPlacement,
   formatMonthYearLabel,
   formatMonthlyDayReadout,
   formatMonthlyHoursValue,
+  formatTooltipDuration,
+  formatWeekdayShortDateLabel,
   getColomboCurrentYearMonth,
   getDaysInMonth,
   getMondayFirstWeekdayIndex,
@@ -125,3 +129,53 @@ test('axis helpers generate quiet hour ticks and sparse monthly x-axis labels', 
   assert.deepEqual(getMonthlyXAxisTickDays(30), [1, 5, 10, 15, 20, 25, 30]);
   assert.deepEqual(getMonthlyXAxisTickDays(28), [1, 5, 10, 15, 20, 25, 28]);
 });
+
+test('computeDailyStudyBreakdown isolates exact Asia/Colombo date across Biology, Chemistry, and Physics and resets to 0m on next day', () => {
+  const sessions: StudySession[] = [
+    makeSession('d1', '2026-12-29', 20 * 60, 'chemistry', 'study'),
+    makeSession('d2', '2026-12-29', 40 * 60, 'physics', 'mcq'),
+    makeSession('d3', '2026-12-28', 90 * 60, 'biology', 'study'), // Yesterday — must NOT bleed into today
+  ];
+
+  const today = computeDailyStudyBreakdown(sessions, '2026-12-29');
+  assert.equal(today.dateKey, '2026-12-29');
+  assert.equal(today.totalMinutes, 60);
+  assert.equal(today.bySubject.biology, 0);
+  assert.equal(today.bySubject.chemistry, 20);
+  assert.equal(today.bySubject.physics, 40);
+
+  // Midnight rollover to 2026-12-30 resets all daily counters cleanly to 0
+  const nextDay = computeDailyStudyBreakdown(sessions, '2026-12-30');
+  assert.equal(nextDay.totalMinutes, 0);
+  assert.deepEqual(nextDay.bySubject, { biology: 0, chemistry: 0, physics: 0 });
+});
+
+test('tooltip weekday date label, duration formatting, and smart edge clamping behave accurately', () => {
+  assert.equal(formatWeekdayShortDateLabel('2026-12-29'), 'Tue, Dec 29');
+  assert.equal(formatWeekdayShortDateLabel('2026-12-26'), 'Sat, Dec 26');
+
+  assert.equal(formatTooltipDuration(0), '0m');
+  assert.equal(formatTooltipDuration(20), '20m');
+  assert.equal(formatTooltipDuration(60), '1h 00m');
+  assert.equal(formatTooltipDuration(105), '1h 45m');
+
+  // Left-edge point clamps flush left so tooltip never clips off left side
+  assert.deepEqual(computeWorkedHoursTooltipPlacement(0.05, 0.8), {
+    horizontalAlign: 'left',
+    leftPercent: null,
+    verticalPosition: 'top',
+  });
+  // Right-edge peak point clamps flush right and drops below peak
+  assert.deepEqual(computeWorkedHoursTooltipPlacement(0.95, 0.15), {
+    horizontalAlign: 'right',
+    leftPercent: null,
+    verticalPosition: 'bottom',
+  });
+  // Mid-chart point centers over xRatio
+  assert.deepEqual(computeWorkedHoursTooltipPlacement(0.5, 0.7), {
+    horizontalAlign: 'center',
+    leftPercent: 50,
+    verticalPosition: 'top',
+  });
+});
+

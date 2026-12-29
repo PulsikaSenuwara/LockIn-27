@@ -1,5 +1,13 @@
-import { useState, type ReactNode } from 'react';
-import { ArrowUpRight, CalendarRange, Music2, Settings, Smartphone, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  ArrowUpRight,
+  CalendarRange,
+  History,
+  Music2,
+  Settings,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import { DashboardThisWeekCard } from './DashboardThisWeekCard';
 import { WorkedHoursChart } from './WorkedHoursChart';
@@ -11,6 +19,7 @@ import {
   isAndroidWebEnvironment,
 } from '../lib/androidAppBanner';
 import {
+  computeDailyStudyBreakdown,
   getColomboCurrentYearMonth,
   type YearMonth,
 } from '../lib/monthlyAnalytics';
@@ -38,6 +47,7 @@ import { formatDashboardGreeting } from '../lib/authValidation';
 import {
   PERMANENT_EXAM_DATE,
   formatMinutesHuman,
+  getColomboDateKey,
   getColomboDisplayStamp,
   getDaysUntilExam,
 } from '../lib/time';
@@ -104,11 +114,35 @@ export function HomeDashboard({
   const [analyticsMonth, setAnalyticsMonth] = useState<YearMonth>(() =>
     getColomboCurrentYearMonth(),
   );
+  const [todayDateKey, setTodayDateKey] = useState<string>(() => getColomboDateKey());
+
+  // Automatically roll over today's counters at Asia/Colombo midnight without needing a reload
+  useEffect(() => {
+    const syncToday = () => {
+      const nextKey = getColomboDateKey();
+      setTodayDateKey((prev) => (prev === nextKey ? prev : nextKey));
+    };
+    const intervalId = window.setInterval(syncToday, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
   const daysLeft = getDaysUntilExam(PERMANENT_EXAM_DATE);
   const colomboStamp = getColomboDisplayStamp();
   const showSpotifyBanner =
     !isDemoMode && shouldShowSpotifyConnectBanner(spotifyTier, spotifyBannerDismissed);
   const showAndroidApkBanner = androidBannerEligible && !androidBannerDismissed;
+
+  const todayBreakdown = useMemo(
+    () => computeDailyStudyBreakdown(sessions, todayDateKey),
+    [sessions, todayDateKey],
+  );
 
   const handleDismissSpotifyBanner = () => {
     if (!isDemoMode) {
@@ -167,7 +201,6 @@ export function HomeDashboard({
             >
               <WorkedHoursChart
                 sessions={sessions}
-                onOpenHistory={onOpenSessionLog}
                 selectedMonth={analyticsMonth}
                 onSelectMonth={setAnalyticsMonth}
               />
@@ -232,6 +265,18 @@ export function HomeDashboard({
           >
             <CalendarRange className="h-3.5 w-3.5 text-[#A1A1AA]" aria-hidden="true" />
             <span>Week Planner</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="home-history-btn"
+            onClick={onOpenSessionLog}
+            aria-label="History / Manage"
+            title="History / Manage"
+            className="obsidian-glass-interactive inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/5 text-xs font-medium text-[#D4D4D8] hover:text-white whitespace-nowrap shrink-0 sm:w-auto sm:gap-2 sm:px-3.5"
+          >
+            <History className="h-3.5 w-3.5 text-[#A1A1AA]" aria-hidden="true" />
+            <span className="hidden sm:inline">History</span>
           </button>
 
           <button
@@ -354,6 +399,12 @@ export function HomeDashboard({
             </div>
           </>
         )}
+        <div
+          data-testid="home-worked-today-pill"
+          className="mt-3 inline-flex items-center justify-center rounded-full border border-white/12 bg-white/5 px-3 py-1 text-xs text-zinc-300 tabular-nums"
+        >
+          {formatMinutesHuman(todayBreakdown.totalMinutes)} Worked Today
+        </div>
       </section>
 
       {/* 2. Pinned directly below Countdown: Three Big Subject Buttons — Biology · Chemistry · Physics */}
@@ -365,6 +416,7 @@ export function HomeDashboard({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {SUBJECT_LIST.map((subject) => {
             const mins = subjectMinutes(subject.id);
+            const todayMins = todayBreakdown.bySubject[subject.id];
             const coverage = computeSubjectCoverage(getUnitsBySubject(subject.id), unitStatuses);
             const subjColors = getSubjectColorClasses(subject.id);
             return (
@@ -385,7 +437,19 @@ export function HomeDashboard({
                     />
                     <span>{subjColors.shortTag}</span>
                   </span>
-                  <ArrowUpRight className="h-5 w-5 text-[#52525B] transition-transform duration-[180ms] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-white" />
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span
+                      data-testid={`dashboard-subject-today-${subject.id}`}
+                      className={
+                        todayMins > 0
+                          ? `text-xs font-medium tabular-nums ${subjColors.text}`
+                          : 'text-xs text-zinc-500 tabular-nums'
+                      }
+                    >
+                      {todayMins > 0 ? `${formatMinutesHuman(todayMins)} today` : '0m today'}
+                    </span>
+                    <ArrowUpRight className="h-5 w-5 text-[#52525B] transition-transform duration-[180ms] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-white" />
+                  </div>
                 </div>
 
                 <div>

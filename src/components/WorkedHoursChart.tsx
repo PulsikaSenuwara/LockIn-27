@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { RollingNumber } from './RollingNumber';
 import type { StudySession } from '../types/lockin';
@@ -6,34 +6,74 @@ import { SUBJECT_LIST } from '../data/syllabus';
 import {
   buildMonthlyAnalytics,
   canNavigateNextMonth,
+  computeDailyStudyBreakdown,
+  computeWorkedHoursTooltipPlacement,
   formatMonthlyDayReadout,
   formatMonthlyHoursValue,
+  formatTooltipDuration,
+  formatWeekdayShortDateLabel,
   getColomboCurrentYearMonth,
   shiftYearMonth,
   type MonthlyDayDatum,
   type YearMonth,
 } from '../lib/monthlyAnalytics';
 import { getSessionColomboDateKey } from '../lib/studySessionsLog';
-import { formatMinutesHuman } from '../lib/time';
+import { formatMinutesHuman, getColomboDateKey } from '../lib/time';
 import { getSubjectColorClasses } from '../theme/subjectColors';
 
 interface WorkedHoursChartProps {
   sessions: readonly StudySession[];
-  onOpenHistory?: () => void;
   selectedMonth?: YearMonth;
   onSelectMonth?: (next: YearMonth) => void;
 }
 
 export function WorkedHoursChart({
   sessions,
-  onOpenHistory,
   selectedMonth: controlledMonth,
   onSelectMonth,
 }: WorkedHoursChartProps) {
-  const currentMonth = useMemo(() => getColomboCurrentYearMonth(), []);
+  const [todayDateKey, setTodayDateKey] = useState<string>(() => getColomboDateKey());
+  const currentMonth = useMemo(() => {
+    const [y, m] = todayDateKey.split('-').map(Number);
+    return Number.isInteger(y) && Number.isInteger(m)
+      ? { year: y, month: m }
+      : getColomboCurrentYearMonth();
+  }, [todayDateKey]);
   const [internalMonth, setInternalMonth] = useState<YearMonth>(currentMonth);
   const [hoveredDateKey, setHoveredDateKey] = useState<string | null>(null);
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
+  const plotContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep Asia/Colombo "today" anchored cleanly across midnight boundaries
+  useEffect(() => {
+    const syncToday = () => {
+      const nextKey = getColomboDateKey();
+      setTodayDateKey((prev) => (prev === nextKey ? prev : nextKey));
+    };
+    const intervalId = window.setInterval(syncToday, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // Tapping outside the scatter plot cleanly closes any pinned mobile tooltip
+  useEffect(() => {
+    if (!selectedDateKey) return;
+    const handlePointerDownOutside = (e: PointerEvent) => {
+      if (plotContainerRef.current && !plotContainerRef.current.contains(e.target as Node)) {
+        setSelectedDateKey(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDownOutside);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDownOutside);
+    };
+  }, [selectedDateKey]);
 
   const activeMonth = controlledMonth ?? internalMonth;
   const canGoNext = canNavigateNextMonth(activeMonth, currentMonth);
@@ -51,8 +91,13 @@ export function WorkedHoursChart({
   };
 
   const summary = useMemo(
-    () => buildMonthlyAnalytics(sessions, activeMonth),
-    [sessions, activeMonth],
+    () => buildMonthlyAnalytics(sessions, activeMonth, todayDateKey),
+    [sessions, activeMonth, todayDateKey],
+  );
+
+  const todayBreakdown = useMemo(
+    () => computeDailyStudyBreakdown(sessions, todayDateKey),
+    [sessions, todayDateKey],
   );
 
   const activeDateKey = hoveredDateKey ?? selectedDateKey;
@@ -107,6 +152,26 @@ export function WorkedHoursChart({
   const xTickSet = useMemo(() => new Set(summary.xAxisTickDays), [summary.xAxisTickDays]);
   const monthlyHoursValue = formatMonthlyHoursValue(summary.totalMinutes);
 
+  // Header readout: Hero = today (or currently hovered/selected day), inline = selected month total
+  const heroMinutes = activeDatum ? activeDatum.totalMinutes : todayBreakdown.totalMinutes;
+  const heroHoursValue = formatMonthlyHoursValue(heroMinutes);
+  const heroDayLabel = activeDatum
+    ? activeDatum.isToday
+      ? 'today'
+      : activeDatum.shortLabel
+    : 'today';
+
+  const activePoint = useMemo(() => {
+    if (!activeDatum) return null;
+    return points.find((p) => p.datum.dateKey === activeDatum.dateKey) ?? null;
+  }, [activeDatum, points]);
+
+  const tooltipPlacement = useMemo(() => {
+    if (!activePoint) return null;
+    return computeWorkedHoursTooltipPlacement(activePoint.x / chartW, activePoint.y / chartH);
+  }, [activePoint]);
+
+  // Bottom monthly BIO/CHEM/PHYS progress bars remain anchored to the displayed month
   const subjectBreakdown = useMemo(() => {
     const monthPrefix = `${activeMonth.year}-${String(activeMonth.month).padStart(2, '0')}`;
     const minutesBySubject: Record<'biology' | 'chemistry' | 'physics', number> = {
@@ -116,11 +181,7 @@ export function WorkedHoursChart({
     };
     for (const s of sessions) {
       const dk = getSessionColomboDateKey(s);
-      if (activeDatum) {
-        if (dk !== activeDatum.dateKey) continue;
-      } else if (!dk.startsWith(monthPrefix)) {
-        continue;
-      }
+      if (!dk.startsWith(`${monthPrefix}-`)) continue;
       if (s.subject in minutesBySubject) {
         minutesBySubject[s.subject] += Math.max(0, s.durationSeconds) / 60;
       }
@@ -128,7 +189,7 @@ export function WorkedHoursChart({
     const total =
       minutesBySubject.biology + minutesBySubject.chemistry + minutesBySubject.physics;
     return { minutesBySubject, total };
-  }, [activeDatum, activeMonth.month, activeMonth.year, sessions]);
+  }, [activeMonth.month, activeMonth.year, sessions]);
 
   return (
     <section
@@ -136,99 +197,124 @@ export function WorkedHoursChart({
       data-testid="worked-hours-card"
       className="obsidian-glass flex h-full flex-col justify-between rounded-[24px] p-5 sm:p-6"
     >
-      {/* Top group: Header + readout kept tight with no floating void */}
+      {/* Top group: Header (Hero = Day, Inline = Month) + Month Switcher */}
       <div>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-medium tracking-[0.04em] text-[#A1A1AA]">Worked Hours</p>
-            <div className="mt-1 flex items-baseline gap-1">
-              <RollingNumber
-                value={monthlyHoursValue}
-                className="text-3xl font-bold tracking-tight text-white tabular-nums"
-                ariaLabel={`${monthlyHoursValue} hours worked in ${summary.monthLabel}`}
-              />
-              <span className="text-lg font-semibold tracking-tight text-[#A1A1AA]">h</span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-1 py-1"
-              role="group"
-              aria-label="Worked hours month navigation"
-            >
-              <button
-                type="button"
-                data-testid="worked-hours-prev-month"
-                onClick={() => handleChangeMonth(-1)}
-                aria-label="Previous month"
-                className="flex h-6 w-6 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-150 hover:bg-white/[0.08] hover:text-white"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+              <div className="flex items-baseline gap-1">
+                <RollingNumber
+                  value={heroHoursValue}
+                  className="text-3xl font-bold tracking-tight text-white tabular-nums"
+                  ariaLabel={`${heroHoursValue} hours worked ${heroDayLabel}`}
+                />
+                <span className="text-lg font-semibold tracking-tight text-[#A1A1AA]">h</span>
+              </div>
               <span
-                data-testid="worked-hours-month-label"
-                className="min-w-[104px] px-1 text-center text-xs font-medium text-white tabular-nums"
+                data-testid="worked-hours-inline-month"
+                className="text-xs text-[#A1A1AA] tabular-nums"
               >
-                {summary.monthLabel}
+                {heroDayLabel}
+                <span className="mx-1 text-[#52525B]" aria-hidden="true">
+                  ·
+                </span>
+                {monthlyHoursValue}h month
               </span>
-              <button
-                type="button"
-                data-testid="worked-hours-next-month"
-                disabled={!canGoNext}
-                onClick={() => handleChangeMonth(1)}
-                aria-label="Next month"
-                className="flex h-6 w-6 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-150 hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-[#A1A1AA]"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
             </div>
-
-            {onOpenHistory && (
-              <button
-                type="button"
-                data-testid="worked-hours-history-btn"
-                onClick={onOpenHistory}
-                className="inline-flex h-8 items-center justify-center rounded-full border border-white/12 bg-white/[0.04] px-3 text-[11px] font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/24 hover:bg-white/[0.09] hover:text-white whitespace-nowrap"
-              >
-                History / Manage
-              </button>
-            )}
           </div>
-        </div>
 
-        {/* Compact hover / tap readout strip (fixed height so layout never shifts) */}
-        <div
-          data-testid="worked-hours-day-readout"
-          className="mt-3 flex min-h-[20px] items-center justify-between text-xs text-[#A1A1AA] tabular-nums"
-        >
-          {activeDatum ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-white">
-              <span className="font-semibold">{activeDatum.shortLabel}</span>
-              <span className="text-[#52525B]" aria-hidden="true">
-                ·
-              </span>
-              <span>
-                {activeDatum.totalMinutes > 0
-                  ? formatMinutesHuman(activeDatum.totalMinutes)
-                  : 'No sessions logged'}
-              </span>
-            </div>
-          ) : (
-            <span className="text-[#71717A]">
-              {summary.totalMinutes === 0
-                ? 'No sessions logged this month'
-                : 'Hover or tap any day for exact hours'}
+          <div
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-1 py-1"
+            role="group"
+            aria-label="Worked hours month navigation"
+          >
+            <button
+              type="button"
+              data-testid="worked-hours-prev-month"
+              onClick={() => handleChangeMonth(-1)}
+              aria-label="Previous month"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-150 hover:bg-white/[0.08] hover:text-white"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span
+              data-testid="worked-hours-month-label"
+              className="min-w-[104px] px-1 text-center text-xs font-medium text-white tabular-nums"
+            >
+              {summary.monthLabel}
             </span>
-          )}
+            <button
+              type="button"
+              data-testid="worked-hours-next-month"
+              disabled={!canGoNext}
+              onClick={() => handleChangeMonth(1)}
+              aria-label="Next month"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#A1A1AA] transition-colors duration-150 hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-[#A1A1AA]"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Pure Monochrome Monthly Connected Scatter Plot (NO bars, NO sliders) */}
+      {/* Pure Monochrome Monthly Connected Scatter Plot + Daily Per-Subject Breakdown Tooltip */}
       <div
+        ref={plotContainerRef}
         className="relative mt-4 flex flex-1 items-end w-full"
         onMouseLeave={() => setHoveredDateKey(null)}
       >
+        {activeDatum && tooltipPlacement && (
+          <div
+            role="tooltip"
+            data-testid="worked-hours-day-tooltip"
+            className={`pointer-events-none absolute z-20 w-[164px] rounded-lg border border-white/15 bg-[#111116] px-3 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.65)] ${
+              tooltipPlacement.verticalPosition === 'top' ? 'top-1' : 'bottom-8'
+            } ${
+              tooltipPlacement.horizontalAlign === 'left'
+                ? 'left-1'
+                : tooltipPlacement.horizontalAlign === 'right'
+                  ? 'right-1'
+                  : '-translate-x-1/2'
+            }`}
+            style={
+              tooltipPlacement.horizontalAlign === 'center' &&
+              tooltipPlacement.leftPercent !== null
+                ? { left: `${tooltipPlacement.leftPercent.toFixed(2)}%` }
+                : undefined
+            }
+          >
+            <p className="text-[11px] leading-tight text-zinc-400">
+              {formatWeekdayShortDateLabel(activeDatum.dateKey)}
+            </p>
+            <p className="mt-0.5 text-xs font-bold leading-snug text-white tabular-nums">
+              Total · {formatTooltipDuration(activeDatum.totalMinutes)}
+            </p>
+            <div className="mt-2 space-y-1 border-t border-white/[0.08] pt-1.5">
+              {SUBJECT_LIST.map((subject) => {
+                const colors = getSubjectColorClasses(subject.id);
+                const dayMins = activeDatum.bySubject[subject.id] ?? 0;
+                return (
+                  <div
+                    key={subject.id}
+                    className="flex items-center justify-between gap-2 text-[11px] tabular-nums"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium tracking-[0.04em] text-zinc-300">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${colors.dot}`}
+                        aria-hidden="true"
+                      />
+                      <span>{colors.shortTag}</span>
+                    </span>
+                    <span className={dayMins > 0 ? 'font-medium text-white' : 'text-zinc-500'}>
+                      {formatTooltipDuration(dayMins)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <svg
           viewBox={`0 0 ${chartW} ${chartH}`}
           data-testid="worked-hours-scatter-svg"

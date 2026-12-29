@@ -1,4 +1,5 @@
 import type { StudySession, SubjectId } from '../types/lockin';
+import { getSessionColomboDateKey } from './studySessionsLog';
 import { formatMinutesHuman, formatShortDateLabel, getColomboDateKey } from './time';
 
 export interface YearMonth {
@@ -143,6 +144,109 @@ export function getMonthlyXAxisTickDays(daysInMonth: number): number[] {
   return ticks;
 }
 
+export interface DailyStudyBreakdown {
+  dateKey: string;
+  totalMinutes: number;
+  bySubject: Record<SubjectId, number>;
+}
+
+const SHORT_WEEKDAYS_SUN_FIRST = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+/**
+ * Formats a YYYY-MM-DD key as "Tue, Dec 29" using UTC noon so it never drifts
+ * across client timezones and never renders any timezone label.
+ */
+export function formatWeekdayShortDateLabel(dateKey: string): string {
+  const parts = dateKey.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return dateKey;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12, 0, 0));
+  const weekday = SHORT_WEEKDAYS_SUN_FIRST[dt.getUTCDay()];
+  return `${weekday}, ${formatShortDateLabel(dateKey)}`;
+}
+
+/**
+ * Formats tooltip durations cleanly (e.g. "0m", "20m", "1h 00m", "1h 45m").
+ */
+export function formatTooltipDuration(totalMinutes: number): string {
+  const rounded = Math.round(Math.max(0, totalMinutes));
+  const hrs = Math.floor(rounded / 60);
+  const mins = rounded % 60;
+  if (hrs === 0) return `${mins}m`;
+  return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+}
+
+/**
+ * Sums all study_sessions matching an exact Asia/Colombo local dateKey (YYYY-MM-DD),
+ * returning combined total minutes and per-subject minutes (Biology, Chemistry, Physics).
+ */
+export function computeDailyStudyBreakdown(
+  sessions: readonly StudySession[],
+  targetDateKey: string = getColomboDateKey(),
+): DailyStudyBreakdown {
+  const bySubject: Record<SubjectId, number> = {
+    biology: 0,
+    chemistry: 0,
+    physics: 0,
+  };
+  let totalMinutes = 0;
+
+  for (const session of sessions) {
+    if (!session || session.durationSeconds <= 0) continue;
+    const key = getSessionColomboDateKey(session);
+    if (key !== targetDateKey) continue;
+    const mins = session.durationSeconds / 60;
+    totalMinutes += mins;
+    if (
+      session.subject === 'biology' ||
+      session.subject === 'chemistry' ||
+      session.subject === 'physics'
+    ) {
+      bySubject[session.subject] += mins;
+    }
+  }
+
+  return {
+    dateKey: targetDateKey,
+    totalMinutes: Math.round(totalMinutes * 10) / 10,
+    bySubject: {
+      biology: Math.round(bySubject.biology * 10) / 10,
+      chemistry: Math.round(bySubject.chemistry * 10) / 10,
+      physics: Math.round(bySubject.physics * 10) / 10,
+    },
+  };
+}
+
+export interface TooltipPlacement {
+  horizontalAlign: 'left' | 'center' | 'right';
+  leftPercent: number | null;
+  verticalPosition: 'top' | 'bottom';
+}
+
+/**
+ * Smartly clamps a scatter plot tooltip so it never clips off the left/right edges
+ * of the Worked Hours card and avoids obscuring high peak points.
+ */
+export function computeWorkedHoursTooltipPlacement(
+  xRatio: number,
+  yRatio: number,
+): TooltipPlacement {
+  const clampedX = Math.min(1, Math.max(0, xRatio));
+  const clampedY = Math.min(1, Math.max(0, yRatio));
+
+  let horizontalAlign: 'left' | 'center' | 'right' = 'center';
+  let leftPercent: number | null = clampedX * 100;
+  if (clampedX < 0.28) {
+    horizontalAlign = 'left';
+    leftPercent = null;
+  } else if (clampedX > 0.72) {
+    horizontalAlign = 'right';
+    leftPercent = null;
+  }
+
+  const verticalPosition: 'top' | 'bottom' = clampedY < 0.45 ? 'bottom' : 'top';
+  return { horizontalAlign, leftPercent, verticalPosition };
+}
+
 /**
  * Formats total minutes as a compact monthly hours readout (e.g. "0.0h", "42.5h").
  */
@@ -181,12 +285,7 @@ export function buildMonthlyAnalytics(
 
   for (const session of sessions) {
     if (!session || session.durationSeconds <= 0) continue;
-    const key =
-      session.dateKey && session.dateKey.length >= 10
-        ? session.dateKey.slice(0, 10)
-        : session.startedAt
-          ? getColomboDateKey(new Date(session.startedAt))
-          : '';
+    const key = getSessionColomboDateKey(session);
     if (!key.startsWith(`${monthPrefix}-`)) continue;
 
     const mins = session.durationSeconds / 60;
