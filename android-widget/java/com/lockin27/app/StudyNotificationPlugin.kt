@@ -1155,9 +1155,10 @@ class StudyNotificationPlugin : Plugin() {
                 else -> payload.shortLabel ?: "Paused"
             }
 
-            // Clean spacing separator before active chronometer digits (prevents cramped "Physics20:13")
+            // Two non-breaking spaces before active chronometer digits (prevents cramped "Physics20:13"
+            // without Android trimming the gap or showing a dangling dot on the Samsung Now Bar)
             val displayTitle = if (useChronometer) {
-                "${payload.title} ·\u2003"
+                "${payload.title}\u00A0\u00A0"
             } else {
                 payload.title
             }
