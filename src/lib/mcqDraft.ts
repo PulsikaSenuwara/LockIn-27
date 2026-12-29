@@ -14,6 +14,11 @@ export interface McqPaperDraft {
   flaggedNumbers: number[];
   currentIndex: number;
   elapsedSeconds: number;
+  /** Optional wall-clock timer metadata preserved across background kills */
+  timerStartedAt?: number | null;
+  accumulatedMs?: number;
+  targetDurationMs?: number | null;
+  timerRunning?: boolean;
   startedAt: string;
   updatedAt: string;
 }
@@ -100,6 +105,34 @@ export function sanitizeMcqPaperDraft(
     rec.sessionMode === 'practice' || rec.sessionMode === 'exam' ? rec.sessionMode : undefined;
   const overtimeDismissed = rec.overtimeDismissed === true ? true : undefined;
 
+  const rawAccumulatedMs = Number(rec.accumulatedMs);
+  const accumulatedMs =
+    rec.accumulatedMs !== undefined && Number.isFinite(rawAccumulatedMs)
+      ? Math.max(0, Math.min(MAX_ELAPSED_SECONDS * 1000, Math.floor(rawAccumulatedMs)))
+      : undefined;
+  const rawTimerStartedAt = rec.timerStartedAt === null ? null : Number(rec.timerStartedAt);
+  const timerStartedAt =
+    rec.timerStartedAt === null
+      ? null
+      : rec.timerStartedAt !== undefined &&
+          rawTimerStartedAt !== null &&
+          Number.isFinite(rawTimerStartedAt) &&
+          rawTimerStartedAt > 0
+        ? rawTimerStartedAt
+        : undefined;
+  const rawTargetDurationMs =
+    rec.targetDurationMs === null ? null : Number(rec.targetDurationMs);
+  const targetDurationMs =
+    rec.targetDurationMs === null
+      ? null
+      : rec.targetDurationMs !== undefined &&
+          rawTargetDurationMs !== null &&
+          Number.isFinite(rawTargetDurationMs) &&
+          rawTargetDurationMs > 0
+        ? rawTargetDurationMs
+        : undefined;
+  const timerRunning = typeof rec.timerRunning === 'boolean' ? rec.timerRunning : undefined;
+
   const draft: McqPaperDraft = {
     version: 1,
     paperId,
@@ -109,6 +142,10 @@ export function sanitizeMcqPaperDraft(
     flaggedNumbers,
     currentIndex,
     elapsedSeconds,
+    ...(accumulatedMs !== undefined ? { accumulatedMs } : {}),
+    ...(timerStartedAt !== undefined ? { timerStartedAt } : {}),
+    ...(targetDurationMs !== undefined ? { targetDurationMs } : {}),
+    ...(timerRunning !== undefined ? { timerRunning } : {}),
     startedAt,
     updatedAt,
   };

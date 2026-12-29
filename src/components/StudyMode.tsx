@@ -30,6 +30,19 @@ import {
 import { SUBJECT_MAP, getUnitCodeLabel, getUnitTitle, getUnitsBySubject } from '../data/syllabus';
 import { ambientAudio } from '../lib/ambientAudio';
 import { formatTimerClock, getColomboDateKey } from '../lib/time';
+import {
+  changeStudyPresetWallClock,
+  clearActiveStudyTimerSnapshot,
+  evaluateStudyWallClock,
+  getStudyPhaseTargetMs,
+  loadActiveStudyTimerSnapshot,
+  saveActiveStudyTimerSnapshot,
+  subscribeToAppResume,
+  switchStudyPhaseWallClock,
+  toggleStudyWallClock,
+  WALL_CLOCK_UI_PULSE_MS,
+  type ActiveStudyTimerSnapshot,
+} from '../lib/wallClockTimer';
 import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   AmbientPresetId,
@@ -75,6 +88,8 @@ interface StudyModeProps {
   onExitDiscard: (sourceEl: Element | null) => void;
   onBackStateChange?: (state: StudyBackOverlayState) => void;
   backActionRef?: MutableRefObject<((cmd: StudyBackCommand) => void) | null>;
+  /** Mirror active timer snapshot to localStorage (disabled in isolated Demo Mode) */
+  persistSnapshot?: boolean;
 }
 
 const PRESET_CONFIG: Record<
@@ -87,6 +102,43 @@ const PRESET_CONFIG: Record<
   mcq2h: { label: '2h MCQ', workSeconds: 120 * 60, breakSeconds: 0 },
   essay3h: { label: '3h Essay', workSeconds: 180 * 60, breakSeconds: 0 },
 };
+
+function createInitialStudySnapshot(
+  subject: SubjectId,
+  initialUnitId: string | null,
+  persistSnapshot: boolean,
+): ActiveStudyTimerSnapshot {
+  const now = Date.now();
+  if (persistSnapshot) {
+    const restored = loadActiveStudyTimerSnapshot(undefined, now);
+    if (restored && restored.subject === subject) {
+      const evaluated = evaluateStudyWallClock(restored, PRESET_CONFIG[restored.preset], now);
+      if (evaluated.stateChanged) {
+        saveActiveStudyTimerSnapshot(evaluated.snapshot);
+      }
+      return evaluated.snapshot;
+    }
+  }
+  const defaultPreset: StudyPresetId = 'pomo50';
+  return {
+    version: 1,
+    mode: 'study',
+    subject,
+    unitId: initialUnitId,
+    preset: defaultPreset,
+    intention: '',
+    phase: 'work',
+    startedAt: null,
+    accumulatedMs: 0,
+    accumulatedWorkMs: 0,
+    targetDurationMs: getStudyPhaseTargetMs('work', PRESET_CONFIG[defaultPreset]),
+    isRunning: false,
+    sessionStartedAtIso: new Date(now).toISOString(),
+    completedOnce: false,
+    paperId: null,
+    updatedAt: now,
+  };
+}
 
 export function StudyMode({
   subject,
@@ -106,16 +158,13 @@ export function StudyMode({
   onExitDiscard,
   onBackStateChange,
   backActionRef,
+  persistSnapshot = true,
 }: StudyModeProps) {
-  const [unitId, setUnitId] = useState<string | null>(initialUnitId);
-  const [preset, setPreset] = useState<StudyPresetId>('pomo50');
-  const [intention, setIntention] = useState('');
+  const [timerSnapshot, setTimerSnapshot] = useState<ActiveStudyTimerSnapshot>(() =>
+    createInitialStudySnapshot(subject, initialUnitId, persistSnapshot),
+  );
+  const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
   const [editingIntention, setEditingIntention] = useState(false);
-
-  const [isRunning, setIsRunning] = useState(false);
-  const [phase, setPhase] = useState<'work' | 'break'>('work');
-  const [elapsedWorkSeconds, setElapsedWorkSeconds] = useState(0);
-  const [phaseSeconds, setPhaseSeconds] = useState(0);
 
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -129,7 +178,11 @@ export function StudyMode({
   const [quickNoteSaved, setQuickNoteSaved] = useState(false);
   const [showExitPrompt, setShowExitPrompt] = useState(false);
 
-  const startedAtRef = useRef<string>(new Date().toISOString());
+  const timerSnapshotRef = useRef<ActiveStudyTimerSnapshot>(timerSnapshot);
+  timerSnapshotRef.current = timerSnapshot;
+  const lastRenderedKeyRef = useRef<string>('');
+  const snapshotClearedRef = useRef<boolean>(false);
+
   const intentionInputRef = useRef<HTMLInputElement | null>(null);
   const quickNoteInputRef = useRef<HTMLInputElement | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
@@ -138,6 +191,12 @@ export function StudyMode({
   const idleFadedRef = useRef(false);
   const lastIdleResetAtRef = useRef(0);
   const pendingTimersRef = useRef<Set<number>>(new Set());
+
+  const unitId = timerSnapshot.unitId;
+  const preset = timerSnapshot.preset;
+  const intention = timerSnapshot.intention;
+  const isRunning = timerSnapshot.isRunning;
+  const phase = timerSnapshot.phase;
 
   const scheduleCleanupTimeout = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -165,6 +224,14 @@ export function StudyMode({
   );
   const cfg = PRESET_CONFIG[preset];
 
+  // Derive live elapsed/remaining seconds strictly from Date.now() wall-clock math
+  const evaluatedClock = useMemo(
+    () => evaluateStudyWallClock(timerSnapshot, cfg, clockNowMs),
+    [cfg, clockNowMs, timerSnapshot],
+  );
+  const elapsedWorkSeconds = Math.floor(evaluatedClock.elapsedWorkMs / 1000);
+  const phaseSeconds = Math.floor(evaluatedClock.phaseElapsedMs / 1000);
+
   // Progress fraction (0..1) for subtle subject-accented Focus Timer progress ring/stroke
   const timerProgressFraction = useMemo(() => {
     if (phase === 'break' && cfg.breakSeconds > 0) {
@@ -188,37 +255,64 @@ export function StudyMode({
     return Math.max(0, cfg.workSeconds - phaseSeconds);
   }, [phase, cfg, phaseSeconds, elapsedWorkSeconds]);
 
-  // Tick timer
+  const flushStudySnapshot = useCallback(
+    (snap: ActiveStudyTimerSnapshot) => {
+      if (!persistSnapshot || snapshotClearedRef.current) return;
+      if (snap.isRunning || snap.accumulatedMs > 0 || snap.accumulatedWorkMs > 0) {
+        saveActiveStudyTimerSnapshot(snap);
+      }
+    },
+    [persistSnapshot],
+  );
+
+  // Mirror snapshot to localStorage whenever timer metadata changes
+  useEffect(() => {
+    flushStudySnapshot(timerSnapshot);
+  }, [flushStudySnapshot, timerSnapshot]);
+
+  // Wall-clock resync helper (used by both UI pulse interval and app-resume events)
+  const resyncWallClock = useCallback(() => {
+    const now = Date.now();
+    const current = timerSnapshotRef.current;
+    const currentCfg = PRESET_CONFIG[current.preset];
+    const nextEval = evaluateStudyWallClock(current, currentCfg, now);
+
+    if (nextEval.stateChanged) {
+      timerSnapshotRef.current = nextEval.snapshot;
+      setTimerSnapshot(nextEval.snapshot);
+      flushStudySnapshot(nextEval.snapshot);
+      lastRenderedKeyRef.current = `${nextEval.snapshot.phase}:${Math.floor(nextEval.phaseElapsedMs / 1000)}:${Math.floor(nextEval.elapsedWorkMs / 1000)}:${nextEval.snapshot.isRunning}`;
+      setClockNowMs(now);
+      return;
+    }
+
+    const renderKey = `${current.phase}:${Math.floor(nextEval.phaseElapsedMs / 1000)}:${Math.floor(nextEval.elapsedWorkMs / 1000)}:${current.isRunning}`;
+    if (renderKey !== lastRenderedKeyRef.current) {
+      lastRenderedKeyRef.current = renderKey;
+      setClockNowMs(now);
+    }
+  }, [flushStudySnapshot]);
+
+  // Pure UI re-render pulse (250ms) — NEVER the source of truth for elapsed time
   useEffect(() => {
     if (!isRunning) return;
-    const id = window.setInterval(() => {
-      if (phase === 'work') {
-        setElapsedWorkSeconds((s) => s + 1);
-        setPhaseSeconds((s) => {
-          const next = s + 1;
-          if (cfg.workSeconds !== null && next >= cfg.workSeconds) {
-            if (cfg.breakSeconds > 0) {
-              setPhase('break');
-              return 0;
-            }
-            setIsRunning(false);
-            return cfg.workSeconds;
-          }
-          return next;
-        });
-      } else {
-        setPhaseSeconds((s) => {
-          const next = s + 1;
-          if (next >= cfg.breakSeconds) {
-            setPhase('work');
-            return 0;
-          }
-          return next;
-        });
-      }
-    }, 1000);
+    resyncWallClock();
+    const id = window.setInterval(resyncWallClock, WALL_CLOCK_UI_PULSE_MS);
     return () => window.clearInterval(id);
-  }, [isRunning, phase, cfg]);
+  }, [isRunning, resyncWallClock]);
+
+  // Instant resync on visibilitychange, window focus, pageshow, and Capacitor appStateChange
+  useEffect(() => {
+    const unsubscribeResume = subscribeToAppResume(resyncWallClock);
+    const handlePageHide = () => {
+      flushStudySnapshot(timerSnapshotRef.current);
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      unsubscribeResume();
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [flushStudySnapshot, resyncWallClock]);
 
   // Screen Wake Lock API (gracefully optional if unsupported)
   useEffect(() => {
@@ -323,46 +417,88 @@ export function StudyMode({
     }
   }, []);
 
+  const handleToggleRunning = useCallback(() => {
+    const now = Date.now();
+    const current = timerSnapshotRef.current;
+    const next = toggleStudyWallClock(current, PRESET_CONFIG[current.preset], now);
+    snapshotClearedRef.current = false;
+    timerSnapshotRef.current = next;
+    setTimerSnapshot(next);
+    setClockNowMs(now);
+    flushStudySnapshot(next);
+  }, [flushStudySnapshot]);
+
   const handleSkipBreak = useCallback(() => {
-    if (phase === 'break') {
-      setPhase('work');
-      setPhaseSeconds(0);
-    } else if (cfg.breakSeconds > 0) {
-      setPhase('break');
-      setPhaseSeconds(0);
-    }
-  }, [phase, cfg.breakSeconds]);
+    const now = Date.now();
+    const current = timerSnapshotRef.current;
+    const next = switchStudyPhaseWallClock(current, PRESET_CONFIG[current.preset], now);
+    timerSnapshotRef.current = next;
+    setTimerSnapshot(next);
+    setClockNowMs(now);
+    flushStudySnapshot(next);
+  }, [flushStudySnapshot]);
+
+  const handleDiscardAndExit = useCallback(
+    (sourceEl: Element | null) => {
+      ambientAudio.stopAll();
+      snapshotClearedRef.current = true;
+      if (persistSnapshot) {
+        clearActiveStudyTimerSnapshot();
+      }
+      onExitDiscard(sourceEl);
+    },
+    [onExitDiscard, persistSnapshot],
+  );
 
   const handleCommitSession = useCallback(
     (sourceEl: Element | null) => {
       ambientAudio.stopAll();
       setSessionEndingSignal((n) => n + 1);
-      setIsRunning(false);
+      const now = Date.now();
+      const current = timerSnapshotRef.current;
+      const finalEval = evaluateStudyWallClock(current, PRESET_CONFIG[current.preset], now);
+      const finalElapsedWorkSeconds = Math.floor(finalEval.elapsedWorkMs / 1000);
+
+      snapshotClearedRef.current = true;
+      if (persistSnapshot) {
+        clearActiveStudyTimerSnapshot();
+      }
+      const stoppedSnapshot: ActiveStudyTimerSnapshot = {
+        ...finalEval.snapshot,
+        startedAt: null,
+        isRunning: false,
+        updatedAt: now,
+      };
+      timerSnapshotRef.current = stoppedSnapshot;
+      setTimerSnapshot(stoppedSnapshot);
+      setClockNowMs(now);
+
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
       }
       // Log exact studied duration (minimum 60s credit if user completes a short real test session >= 1s, or exact seconds)
-      const recordedSeconds = elapsedWorkSeconds > 0 ? Math.max(elapsedWorkSeconds, 60) : 0;
+      const recordedSeconds =
+        finalElapsedWorkSeconds > 0 ? Math.max(finalElapsedWorkSeconds, 60) : 0;
       if (recordedSeconds <= 0) {
         onFinishSession(null, sourceEl);
         return;
       }
-      const now = new Date();
+      const nowDate = new Date(now);
       const session: StudySession = {
-        id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `sess-${now}-${Math.random().toString(36).slice(2, 6)}`,
         subject,
-        unitId,
-        preset,
-        intention: intention.trim(),
+        unitId: current.unitId,
+        preset: current.preset,
+        intention: current.intention.trim(),
         durationSeconds: recordedSeconds,
-        startedAt: startedAtRef.current,
-        endedAt: now.toISOString(),
-        dateKey: getColomboDateKey(now),
+        startedAt: current.sessionStartedAtIso,
+        endedAt: nowDate.toISOString(),
+        dateKey: getColomboDateKey(nowDate),
         source: 'study',
       };
       onFinishSession(session, sourceEl);
     },
-    [elapsedWorkSeconds, intention, onFinishSession, preset, subject, unitId],
+    [onFinishSession, persistSnapshot, subject],
   );
 
   // Keyboard shortcuts: Space, M, F, S, L, N, Esc
@@ -395,7 +531,7 @@ export function StudyMode({
       const key = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
-        setIsRunning((r) => !r);
+        handleToggleRunning();
       } else if (key === 'm') {
         e.preventDefault();
         setIsMuted((m) => !m);
@@ -427,6 +563,7 @@ export function StudyMode({
   }, [
     editingIntention,
     handleSkipBreak,
+    handleToggleRunning,
     scheduleCleanupTimeout,
     showExitPrompt,
     showQuickLog,
@@ -434,9 +571,19 @@ export function StudyMode({
   ]);
 
   const handlePresetChange = (nextPreset: StudyPresetId) => {
-    setPreset(nextPreset);
-    setPhase('work');
-    setPhaseSeconds(0);
+    const now = Date.now();
+    const current = timerSnapshotRef.current;
+    const next = changeStudyPresetWallClock(
+      current,
+      nextPreset,
+      PRESET_CONFIG[nextPreset],
+      PRESET_CONFIG[current.preset],
+      now,
+    );
+    timerSnapshotRef.current = next;
+    setTimerSnapshot(next);
+    setClockNowMs(now);
+    flushStudySnapshot(next);
   };
 
   const handleQuickNoteSubmit = (e: FormEvent) => {
@@ -500,15 +647,14 @@ export function StudyMode({
           setShowExitPrompt(true);
           break;
         case 'exit-study-discard':
-          ambientAudio.stopAll();
-          onExitDiscard(null);
+          handleDiscardAndExit(null);
           break;
       }
     };
     return () => {
       backActionRef.current = null;
     };
-  }, [backActionRef, onExitDiscard]);
+  }, [backActionRef, handleDiscardAndExit]);
 
   const secondaryOpacity = idleFaded ? 'opacity-15 hover:opacity-100' : 'opacity-100';
 
@@ -536,7 +682,14 @@ export function StudyMode({
           <select
             id="study-unit-select"
             value={unitId ?? ''}
-            onChange={(e) => setUnitId(e.target.value || null)}
+            onChange={(e) => {
+              const nextUnitId = e.target.value || null;
+              setTimerSnapshot((prev) => ({
+                ...prev,
+                unitId: nextUnitId,
+                updatedAt: Date.now(),
+              }));
+            }}
             className={`h-8 max-w-[240px] truncate rounded-full border border-white/10 bg-white/[0.03] px-3 text-xs text-[#A1A1AA] focus:border-white/25 focus:text-white focus:outline-none ${
               topicMedium === 'si' ? 'font-sinhala' : ''
             }`}
@@ -600,7 +753,14 @@ export function StudyMode({
               ref={intentionInputRef}
               type="text"
               value={intention}
-              onChange={(e) => setIntention(e.target.value)}
+              onChange={(e) => {
+                const nextIntention = e.target.value;
+                setTimerSnapshot((prev) => ({
+                  ...prev,
+                  intention: nextIntention,
+                  updatedAt: Date.now(),
+                }));
+              }}
               onBlur={() => setEditingIntention(false)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') setEditingIntention(false);
@@ -662,16 +822,15 @@ export function StudyMode({
           </svg>
         </div>
 
-        <p className="mt-3 text-xs text-[#52525B] tabular-nums">
-          Logged this session: {formatTimerClock(elapsedWorkSeconds)}
-          {phase === 'break' ? ' · On break' : isRunning ? ' · Locked in' : ' · Paused'}
+        <p className="mt-3 text-xs text-[#52525B]">
+          {phase === 'break' ? 'On break' : isRunning ? 'Locked in' : 'Paused'}
         </p>
 
         {/* Primary Play/Pause + Break Skip Controls */}
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
           <button
             type="button"
-            onClick={() => setIsRunning((r) => !r)}
+            onClick={handleToggleRunning}
             className="inline-flex h-12 min-w-[152px] items-center justify-center gap-2 rounded-full bg-white px-7 text-sm font-semibold text-[#0A0A0C] transition-transform hover:bg-[#E4E4E7] active:scale-[0.98]"
           >
             {isRunning ? (
@@ -837,10 +996,7 @@ export function StudyMode({
                 )}
                 <button
                   type="button"
-                  onClick={(e) => {
-                    ambientAudio.stopAll();
-                    onExitDiscard(e.currentTarget);
-                  }}
+                  onClick={(e) => handleDiscardAndExit(e.currentTarget)}
                   className="h-11 w-full rounded-xl border border-white/15 bg-white/[0.06] text-sm font-medium text-white transition-colors duration-[180ms] hover:bg-white/12"
                 >
                   Exit Without Saving

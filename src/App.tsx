@@ -81,6 +81,7 @@ import {
 } from './lib/supabase';
 import type { SessionFilterSubject } from './lib/studySessionsLog';
 import { DEFAULT_EXAM_DATE, getColomboDateKey } from './lib/time';
+import { loadActiveStudyTimerSnapshot } from './lib/wallClockTimer';
 import {
   DEFAULT_WEEKLY_PLAN_TARGETS,
   plannerSubjectToAppSubject,
@@ -128,7 +129,17 @@ function isAutostart(): boolean {
 
 export default function App() {
   const [store, setStore] = useState<LockInStoreState>(() => loadStoreState());
-  const [route, setRoute] = useState<RouteState>({ view: 'home' });
+  const [route, setRoute] = useState<RouteState>(() => {
+    const activeStudy = loadActiveStudyTimerSnapshot();
+    if (activeStudy) {
+      return {
+        view: 'study',
+        subject: activeStudy.subject,
+        unitId: activeStudy.unitId,
+      };
+    }
+    return { view: 'home' };
+  });
   const [splashDone, setSplashDone] = useState<boolean>(() => isAutostart());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
@@ -1511,6 +1522,7 @@ export default function App() {
                 onExitDiscard={(el) => exitStudyModeWithSweep(route.subject, null, el)}
                 onBackStateChange={setStudyBackState}
                 backActionRef={studyBackActionRef}
+                persistSnapshot={!isDemoMode}
               />
             )}
 

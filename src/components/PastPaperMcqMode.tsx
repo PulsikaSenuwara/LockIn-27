@@ -45,6 +45,19 @@ import {
   createPaperPackSignedUrls,
 } from '../lib/supabase';
 import { formatExamCountdownClock, formatMinutesHuman } from '../lib/time';
+import {
+  clearActiveMcqTimerSnapshot,
+  getWallClockElapsedMs,
+  getWallClockRemainingMs,
+  loadActiveMcqTimerSnapshot,
+  pauseWallClock,
+  resetWallClock,
+  saveActiveMcqTimerSnapshot,
+  startOrResumeWallClock,
+  subscribeToAppResume,
+  WALL_CLOCK_UI_PULSE_MS,
+  type WallClockState,
+} from '../lib/wallClockTimer';
 import { getSubjectColorClasses } from '../theme/subjectColors';
 import type {
   McqOptionNumber,
@@ -90,6 +103,7 @@ interface PastPaperMcqModeProps {
 }
 
 const MCQ_TIMER_SECONDS = 2 * 60 * 60; // Standard 2-hour G.C.E. A/L Paper I timer
+const MCQ_TIMER_MS = MCQ_TIMER_SECONDS * 1000;
 const OPTIONS: readonly McqOptionNumber[] = [1, 2, 3, 4, 5] as const;
 
 export function PastPaperMcqMode({
@@ -147,23 +161,101 @@ export function PastPaperMcqMode({
     () => new Set(resumedDraft ? resumedDraft.flaggedNumbers : []),
   );
 
-  // Exam Mode auto-starts 2h timer; Practice Mode silently tracks real elapsed time in background
-  const [timerRunning, setTimerRunning] = useState<boolean>(
-    () => !initialReviewAttempt && (resumedDraft?.sessionMode ?? sessionMode) === 'exam',
+  // Exam Mode auto-starts 2h wall-clock timer; Practice Mode silently tracks real wall-clock time
+  const initialClockRef = useRef<{
+    timer: WallClockState;
+    overtimeDismissed: boolean;
+  } | null>(null);
+  if (initialClockRef.current === null) {
+    const now = Date.now();
+    const resolvedMode: McqSessionMode = resumedDraft?.sessionMode ?? sessionMode;
+    const targetDurationMs = resolvedMode === 'exam' ? MCQ_TIMER_MS : null;
+
+    if (initialReviewAttempt) {
+      initialClockRef.current = {
+        timer: resetWallClock(null),
+        overtimeDismissed: false,
+      };
+    } else {
+      const activeSnap = loadActiveMcqTimerSnapshot(pack.id, userId, undefined, now);
+      const draftUpdatedMs = resumedDraft ? Date.parse(resumedDraft.updatedAt) : 0;
+      const useActiveSnap =
+        activeSnap !== null &&
+        (!resumedDraft || activeSnap.updatedAt >= (Number.isFinite(draftUpdatedMs) ? draftUpdatedMs - 2000 : 0));
+
+      if (useActiveSnap && activeSnap) {
+        initialClockRef.current = {
+          timer: {
+            startedAt: activeSnap.isRunning ? activeSnap.startedAt : null,
+            accumulatedMs: activeSnap.accumulatedMs,
+            targetDurationMs: activeSnap.targetDurationMs,
+            isRunning: activeSnap.isRunning,
+          },
+          overtimeDismissed:
+            activeSnap.overtimeDismissed || Boolean(resumedDraft?.overtimeDismissed),
+        };
+      } else if (resumedDraft) {
+        const baseAccumulatedMs =
+          resumedDraft.accumulatedMs !== undefined
+            ? resumedDraft.accumulatedMs
+            : resumedDraft.elapsedSeconds * 1000;
+        const wasRunningInBackground =
+          resumedDraft.timerRunning === true &&
+          typeof resumedDraft.timerStartedAt === 'number' &&
+          resumedDraft.timerStartedAt > 0;
+        initialClockRef.current = {
+          timer: wasRunningInBackground
+            ? {
+                startedAt: resumedDraft.timerStartedAt ?? now,
+                accumulatedMs: baseAccumulatedMs,
+                targetDurationMs,
+                isRunning: true,
+              }
+            : {
+                startedAt: now,
+                accumulatedMs: baseAccumulatedMs,
+                targetDurationMs,
+                isRunning: true,
+              },
+          overtimeDismissed: Boolean(resumedDraft.overtimeDismissed),
+        };
+      } else {
+        initialClockRef.current = {
+          timer: {
+            startedAt: now,
+            accumulatedMs: 0,
+            targetDurationMs,
+            isRunning: true,
+          },
+          overtimeDismissed: false,
+        };
+      }
+    }
+  }
+
+  const [timerState, setTimerState] = useState<WallClockState>(
+    () => initialClockRef.current!.timer,
   );
-  const [elapsedSeconds, setElapsedSeconds] = useState<number>(() =>
-    resumedDraft ? resumedDraft.elapsedSeconds : 0,
-  );
-  const [overtimeDismissed, setOvertimeDismissed] = useState<boolean>(() =>
-    Boolean(resumedDraft?.overtimeDismissed),
+  const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
+  const [overtimeDismissed, setOvertimeDismissed] = useState<boolean>(
+    () => initialClockRef.current!.overtimeDismissed,
   );
   const [timeUpModalOpen, setTimeUpModalOpen] = useState(false);
+
+  const timerStateRef = useRef<WallClockState>(timerState);
+  timerStateRef.current = timerState;
+  const lastRenderedElapsedSecRef = useRef<number>(-1);
+  const timerRunning = timerState.isRunning;
+
+  const liveElapsedMs = getWallClockElapsedMs(timerState, clockNowMs);
+  const elapsedSeconds = Math.floor(liveElapsedMs / 1000);
 
   const sessionStartedAtRef = useRef<string>(
     resumedDraft ? resumedDraft.startedAt : new Date().toISOString(),
   );
-  const lastSavedElapsedRef = useRef<number>(resumedDraft ? resumedDraft.elapsedSeconds : 0);
+  const lastSavedElapsedRef = useRef<number>(elapsedSeconds);
   const draftClearedRef = useRef<boolean>(false);
+  const exitedIntentionallyRef = useRef<boolean>(false);
   const submittedRef = useRef<boolean>(Boolean(initialReviewAttempt));
 
   // Popovers & Physics-only Wiwarana panel
@@ -325,27 +417,7 @@ export function PastPaperMcqMode({
     img.src = nextUrl;
   }, [currentIndex, displayedQuestionNumbers, pack.questionPaths, signedUrls]);
 
-  // Elapsed time counter:
-  // - Practice Mode: ALWAYS ticks silently in background from open to submit (never displayed).
-  // - Exam Mode: auto-runs 2h countdown and continues into negative overtime after "Keep Going".
-  useEffect(() => {
-    if (mode !== 'taking') return;
-    if (isExamMode && (!timerRunning || timeUpModalOpen)) return;
-    const id = window.setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [isExamMode, mode, timeUpModalOpen, timerRunning]);
-
-  // Exam Mode: trigger non-auto-submitting Time's Up modal once when reaching 00:00:00
-  useEffect(() => {
-    if (!isExamMode || overtimeDismissed || timeUpModalOpen) return;
-    if (elapsedSeconds >= MCQ_TIMER_SECONDS) {
-      setTimeUpModalOpen(true);
-    }
-  }, [elapsedSeconds, isExamMode, overtimeDismissed, timeUpModalOpen]);
-
-  // Keep latest draft snapshot in a ref for throttled timer saves and unmount/pagehide flush
+  // Keep latest draft + timer snapshot in a ref for throttled saves, app-resume resync, and pagehide flush
   const latestDraftSnapshotRef = useRef<{
     mode: 'taking' | 'review';
     sessionMode: McqSessionMode;
@@ -353,7 +425,6 @@ export function PastPaperMcqMode({
     answers: Record<string, McqOptionNumber>;
     flaggedSet: Set<number>;
     currentIndex: number;
-    elapsedSeconds: number;
   }>({
     mode,
     sessionMode: activeSessionMode,
@@ -361,7 +432,6 @@ export function PastPaperMcqMode({
     answers,
     flaggedSet,
     currentIndex,
-    elapsedSeconds,
   });
   latestDraftSnapshotRef.current = {
     mode,
@@ -370,44 +440,129 @@ export function PastPaperMcqMode({
     answers,
     flaggedSet,
     currentIndex,
-    elapsedSeconds,
   };
 
-  const persistCurrentDraft = useCallback(() => {
-    const snap = latestDraftSnapshotRef.current;
-    if (snap.mode !== 'taking' || draftClearedRef.current) return;
-    const flaggedNumbers = Array.from(snap.flaggedSet).sort((a, b) => a - b);
-    if (
-      !hasMcqDraftProgress({
+  const persistCurrentDraft = useCallback(
+    (options?: { pauseForExit?: boolean }) => {
+      const snap = latestDraftSnapshotRef.current;
+      if (snap.mode !== 'taking' || draftClearedRef.current) return;
+
+      const now = Date.now();
+      const rawTimer = timerStateRef.current;
+      const effectiveTimer = options?.pauseForExit ? pauseWallClock(rawTimer, now) : rawTimer;
+      const liveMs = getWallClockElapsedMs(effectiveTimer, now);
+      const liveSeconds = Math.floor(liveMs / 1000);
+      const flaggedNumbers = Array.from(snap.flaggedSet).sort((a, b) => a - b);
+
+      // Mirror active timer snapshot while paper is actively open (survives Android WebView kills)
+      if (options?.pauseForExit) {
+        clearActiveMcqTimerSnapshot();
+      } else {
+        saveActiveMcqTimerSnapshot({
+          version: 1,
+          mode: snap.sessionMode === 'practice' ? 'mcq-practice' : 'mcq-exam',
+          sessionMode: snap.sessionMode,
+          subject: pack.subject,
+          paperId: pack.id,
+          userId,
+          startedAt: effectiveTimer.startedAt,
+          accumulatedMs: effectiveTimer.accumulatedMs,
+          targetDurationMs: effectiveTimer.targetDurationMs,
+          isRunning: effectiveTimer.isRunning,
+          overtimeDismissed: snap.overtimeDismissed,
+          updatedAt: now,
+        });
+      }
+
+      if (
+        !hasMcqDraftProgress({
+          answers: snap.answers,
+          flaggedNumbers,
+          currentIndex: snap.currentIndex,
+          elapsedSeconds: liveSeconds,
+        })
+      ) {
+        return;
+      }
+      saveMcqPaperDraft(userId, {
+        version: 1,
+        paperId: pack.id,
+        sessionMode: snap.sessionMode,
+        ...(snap.overtimeDismissed ? { overtimeDismissed: true } : {}),
         answers: snap.answers,
         flaggedNumbers,
         currentIndex: snap.currentIndex,
-        elapsedSeconds: snap.elapsedSeconds,
-      })
-    ) {
-      return;
-    }
-    saveMcqPaperDraft(userId, {
-      version: 1,
-      paperId: pack.id,
-      sessionMode: snap.sessionMode,
-      ...(snap.overtimeDismissed ? { overtimeDismissed: true } : {}),
-      answers: snap.answers,
-      flaggedNumbers,
-      currentIndex: snap.currentIndex,
-      elapsedSeconds: snap.elapsedSeconds,
-      startedAt: sessionStartedAtRef.current,
-      updatedAt: new Date().toISOString(),
-    });
-    lastSavedElapsedRef.current = snap.elapsedSeconds;
-  }, [pack.id, userId]);
+        elapsedSeconds: liveSeconds,
+        timerStartedAt: effectiveTimer.startedAt,
+        accumulatedMs: effectiveTimer.accumulatedMs,
+        targetDurationMs: effectiveTimer.targetDurationMs,
+        timerRunning: effectiveTimer.isRunning,
+        startedAt: sessionStartedAtRef.current,
+        updatedAt: new Date(now).toISOString(),
+      });
+      lastSavedElapsedRef.current = liveSeconds;
+    },
+    [pack.id, pack.subject, userId],
+  );
 
-  // Immediate auto-save on every answer, flag, overtime dismiss, or question navigation change
+  // Wall-clock resync helper (called by 250ms UI pulse AND instant app-resume events)
+  const resyncMcqClock = useCallback(() => {
+    if (latestDraftSnapshotRef.current.mode !== 'taking') return;
+    const now = Date.now();
+    const liveMs = getWallClockElapsedMs(timerStateRef.current, now);
+    const liveSec = Math.floor(liveMs / 1000);
+    if (liveSec !== lastRenderedElapsedSecRef.current) {
+      lastRenderedElapsedSecRef.current = liveSec;
+      setClockNowMs(now);
+    }
+  }, []);
+
+  // Pure UI re-render pulse (250ms) — NEVER the source of truth for elapsed/remaining time
+  useEffect(() => {
+    if (mode !== 'taking') return;
+    if (!timerState.isRunning) return;
+    resyncMcqClock();
+    const id = window.setInterval(resyncMcqClock, WALL_CLOCK_UI_PULSE_MS);
+    return () => window.clearInterval(id);
+  }, [mode, resyncMcqClock, timerState.isRunning]);
+
+  // Instant resync on visibilitychange, window focus, pageshow, and Capacitor appStateChange
+  useEffect(() => {
+    if (mode !== 'taking') return;
+    const unsubscribeResume = subscribeToAppResume(resyncMcqClock);
+    return () => {
+      unsubscribeResume();
+    };
+  }, [mode, resyncMcqClock]);
+
+  // Exam Mode: trigger non-auto-submitting Time's Up modal ONCE when reaching 00:00:00
+  // (also handles crossing 00:00:00 while the app was backgrounded or locked on Android)
+  useEffect(() => {
+    if (!isExamMode || overtimeDismissed || timeUpModalOpen) return;
+    if (elapsedSeconds >= MCQ_TIMER_SECONDS) {
+      const now = Date.now();
+      const pausedAtLimit = pauseWallClock(timerStateRef.current, now);
+      timerStateRef.current = pausedAtLimit;
+      setTimerState(pausedAtLimit);
+      setClockNowMs(now);
+      setTimeUpModalOpen(true);
+    }
+  }, [elapsedSeconds, isExamMode, overtimeDismissed, timeUpModalOpen]);
+
+  // Immediate auto-save on every answer, flag, overtime dismiss, timer state change, or navigation
   useEffect(() => {
     if (mode !== 'taking') return;
     draftClearedRef.current = false;
     persistCurrentDraft();
-  }, [answers, currentIndex, flaggedSet, mode, overtimeDismissed, persistCurrentDraft]);
+  }, [
+    answers,
+    currentIndex,
+    flaggedSet,
+    mode,
+    overtimeDismissed,
+    persistCurrentDraft,
+    timerState,
+  ]);
 
   // Throttled auto-save for the running timer (every 5s)
   useEffect(() => {
@@ -423,22 +578,57 @@ export function PastPaperMcqMode({
     }
   }, [elapsedSeconds, mode, persistCurrentDraft]);
 
-  // Flush draft on pagehide / tab close and on component unmount so latest timer seconds are preserved
+  // Flush running wall-clock snapshot on pagehide / visibility hidden (preserves startedAt across Android kills),
+  // and cleanly pause draft if component unmounts via navigation without intentional exit
   useEffect(() => {
     const onPageHide = () => {
       persistCurrentDraft();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        persistCurrentDraft();
+      }
+    };
     window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('pagehide', onPageHide);
-      persistCurrentDraft();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (!exitedIntentionallyRef.current && !draftClearedRef.current) {
+        persistCurrentDraft({ pauseForExit: true });
+      }
     };
   }, [persistCurrentDraft]);
 
+  const handleToggleExamTimer = useCallback(() => {
+    const now = Date.now();
+    const current = timerStateRef.current;
+    const next = current.isRunning
+      ? pauseWallClock(current, now)
+      : startOrResumeWallClock(current, now);
+    timerStateRef.current = next;
+    setTimerState(next);
+    setClockNowMs(now);
+    persistCurrentDraft();
+  }, [persistCurrentDraft]);
+
+  const handleExitWithDraft = useCallback(
+    (sourceEl: Element | null) => {
+      exitedIntentionallyRef.current = true;
+      persistCurrentDraft({ pauseForExit: true });
+      onExit(sourceEl);
+    },
+    [onExit, persistCurrentDraft],
+  );
+
   const handleKeepGoingOvertime = useCallback(() => {
+    const now = Date.now();
+    const resumed = startOrResumeWallClock(timerStateRef.current, now);
+    timerStateRef.current = resumed;
+    setTimerState(resumed);
+    setClockNowMs(now);
     setOvertimeDismissed(true);
     setTimeUpModalOpen(false);
-    setTimerRunning(true);
   }, []);
 
   const handleTimeUpSubmitNow = useCallback(() => {
@@ -466,15 +656,14 @@ export function PastPaperMcqMode({
           setWiwaranaOpen(false);
           break;
         case 'exit-mcq':
-          persistCurrentDraft();
-          onExit(null);
+          handleExitWithDraft(null);
           break;
       }
     };
     return () => {
       backActionRef.current = null;
     };
-  }, [backActionRef, handleKeepGoingOvertime, onExit, persistCurrentDraft]);
+  }, [backActionRef, handleExitWithDraft, handleKeepGoingOvertime]);
 
   const handleSelectOption = useCallback(
     (option: McqOptionNumber) => {
@@ -520,19 +709,27 @@ export function PastPaperMcqMode({
     if (mode !== 'taking' || submittedRef.current) return;
     submittedRef.current = true;
 
-    setTimerRunning(false);
+    const now = Date.now();
+    const finalElapsedMs = getWallClockElapsedMs(timerStateRef.current, now);
+    const stoppedTimer = resetWallClock(null);
+    timerStateRef.current = stoppedTimer;
+    setTimerState(stoppedTimer);
+    setClockNowMs(now);
+
     setTimeUpModalOpen(false);
     setSubmitSheetOpen(false);
-    // Clear the mid-paper draft automatically once submitted via SlideToConfirm
+    // Clear the mid-paper draft & active timer snapshot automatically once submitted
     draftClearedRef.current = true;
     clearMcqPaperDraft(userId, pack.id);
+    clearActiveMcqTimerSnapshot();
 
-    // Log full real elapsed duration (including silent Practice Mode time and Exam Mode 2h + overtime)
+    // Log full real wall-clock elapsed duration (including silent Practice Mode time and Exam Mode 2h + overtime)
     const wallSeconds = Math.max(
       1,
-      Math.round((Date.now() - new Date(sessionStartedAtRef.current).getTime()) / 1000),
+      Math.round((now - new Date(sessionStartedAtRef.current).getTime()) / 1000),
     );
-    const finalDuration = elapsedSeconds > 0 ? elapsedSeconds : wallSeconds;
+    const exactElapsedSeconds = Math.floor(finalElapsedMs / 1000);
+    const finalDuration = exactElapsedSeconds > 0 ? exactElapsedSeconds : wallSeconds;
 
     const attempt = gradePaperAttempt({
       pack,
@@ -546,20 +743,31 @@ export function PastPaperMcqMode({
     setReviewFilter('all');
     setCurrentIndex(0);
     setMode('review');
-  }, [activeSessionMode, answers, elapsedSeconds, flaggedSet, mode, onCompleteAttempt, pack, userId]);
+  }, [activeSessionMode, answers, flaggedSet, mode, onCompleteAttempt, pack, userId]);
 
   const handleRestartFresh = useCallback(() => {
+    const now = Date.now();
     draftClearedRef.current = true;
+    exitedIntentionallyRef.current = false;
     submittedRef.current = false;
     clearMcqPaperDraft(userId, pack.id);
-    sessionStartedAtRef.current = new Date().toISOString();
+    clearActiveMcqTimerSnapshot();
+    sessionStartedAtRef.current = new Date(now).toISOString();
     lastSavedElapsedRef.current = 0;
+    lastRenderedElapsedSecRef.current = 0;
+    const freshTimer: WallClockState = {
+      startedAt: now,
+      accumulatedMs: 0,
+      targetDurationMs: activeSessionMode === 'exam' ? MCQ_TIMER_MS : null,
+      isRunning: true,
+    };
+    timerStateRef.current = freshTimer;
+    setTimerState(freshTimer);
+    setClockNowMs(now);
     setAnswers({});
     setFlaggedSet(new Set());
-    setElapsedSeconds(0);
     setOvertimeDismissed(false);
     setTimeUpModalOpen(false);
-    setTimerRunning(activeSessionMode === 'exam');
     setReviewAttempt(null);
     setReviewFilter('all');
     setCurrentIndex(0);
@@ -659,7 +867,11 @@ export function PastPaperMcqMode({
   ]);
 
   const answeredCount = Object.keys(answers).length;
-  const remainingExamSeconds = MCQ_TIMER_SECONDS - elapsedSeconds;
+  const remainingExamMs = getWallClockRemainingMs(timerState, clockNowMs);
+  const remainingExamSeconds =
+    remainingExamMs !== null
+      ? Math.ceil(remainingExamMs / 1000) || 0
+      : MCQ_TIMER_SECONDS - elapsedSeconds;
   const isExamOvertime = isExamMode && remainingExamSeconds < 0;
 
   const currentChosenOption =
@@ -713,8 +925,7 @@ export function PastPaperMcqMode({
           <button
             type="button"
             onClick={(e) => {
-              persistCurrentDraft();
-              onExit(e.currentTarget);
+              handleExitWithDraft(e.currentTarget);
             }}
             className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.04] px-3 text-xs font-medium text-[#A1A1AA] transition-colors duration-[180ms] hover:border-white/25 hover:text-white sm:px-3.5"
           >
@@ -757,12 +968,7 @@ export function PastPaperMcqMode({
             <button
               type="button"
               data-testid="mcq-exam-timer"
-              onClick={() => {
-                setTimerRunning((prev) => {
-                  if (prev) persistCurrentDraft();
-                  return !prev;
-                });
-              }}
+              onClick={handleToggleExamTimer}
               aria-label={timerRunning ? 'Pause exam timer' : 'Resume exam timer'}
               title={
                 isExamOvertime
